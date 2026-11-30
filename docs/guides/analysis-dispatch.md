@@ -1,11 +1,11 @@
 # Analysis dispatch by payload schema registry
 
-RAY-831 R2. Which analysis runs after a session reaches `INGESTED` is decided by
-the payload schema registry, not by code that inspects schema names.
+RAY-831 R2. The payload schema registry determines which analyzer handles a
+`session.ingested.v1` event.
 
 ## The event
 
-Every successful completion commits one `session.ingested.v1` event (the in-memory
+Standard ingestion completion commits one `session.ingested.v1` event (the in-memory
 repository's event list, or a row in `ops.outbox_events` committed in the same
 transaction as the receipt). Its payload is:
 
@@ -22,6 +22,12 @@ unaffected. Events committed before this change have no
 `payload_schema_version`; the dispatcher refuses them with
 `UndispatchableEvent` instead of guessing, and a consumer that needs them must
 read the schema from `screening.sessions.payload_schema_version` first.
+
+When [RAY-1042 raw archival](../contracts/README.md) is enabled on integration,
+FootForcePlate `raw-segment/1` sessions with `INVALID` or `INCOMPLETE` quality
+can reach `INGESTED` through archival. Completion records only
+`session.raw.archived.v1`. Replaying the same completion reuses its receipt and
+records no second event. Raw archival does not trigger analysis or report generation.
 
 ## Analyzer bindings
 

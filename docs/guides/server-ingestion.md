@@ -69,7 +69,7 @@ upload path verifies incoming bytes through `SegmentObjectStore.put_segment`
 and `ImmutableObjectStore.put_verified`; `complete_session` does not re-read
 those segment bodies. It publishes the manifest and asks `complete_manifest`
 to validate the accepted set and persist completion. In PostgreSQL, receipt,
-`INGESTED` and the ingestion outbox event commit together under the session
+`INGESTED` and the completion outbox event commit together under the session
 transaction. This is not the public generic service's stored-content `content/1`
 proof, even when the DB manifest record is marked `VERIFIED`.
 See [the two-path comparison and future adapter constraints](../boundaries-and-troubleshooting.md#ingestion-guarantees-and-adaptation).
@@ -133,12 +133,20 @@ effort: an object store error there is logged and the original error is raised.
 
 ## The ingested event
 
-A completion that reaches `INGESTED` commits exactly one `session.ingested.v1`
+Standard completion that reaches `INGESTED` commits exactly one `session.ingested.v1`
 event with `session_id`, `manifest_sha256`, `segment_count` and, since RAY-831,
 `payload_schema_version`. In PostgreSQL it is a row in `ops.outbox_events`
 committed in the same transaction as the receipt; an idempotent replay commits no
 second event. Routing it to an analyzer is described in
 [Analysis dispatch](analysis-dispatch.md).
+
+The integration instance can opt into [RAY-1042 raw archival](../contracts/README.md)
+with `FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1`. New FootForcePlate
+`raw-segment/1` sessions with `INVALID` or `INCOMPLETE` quality retain that quality
+and receive a completion receipt for the same session and manifest digest.
+PostgreSQL commits `session.raw.archived.v1` with the receipt and `INGESTED`.
+An idempotent replay returns the same receipt and adds no event. Raw archival
+does not request analysis or generate a report. The flag defaults to off.
 
 ## Conflicted sessions
 
