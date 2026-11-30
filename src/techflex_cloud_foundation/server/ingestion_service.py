@@ -313,7 +313,9 @@ class IngestionService:
         archive_only = (
             self._allow_nonvalid_force_plate_archive
             and manifest.schema_version == MANIFEST_SCHEMA_FOR_PAYLOAD["raw-segment/1"]
-            and manifest.local_quality_outcome in {ValidityStatus.INVALID, ValidityStatus.INCOMPLETE}
+            and manifest.local_quality_outcome in {
+                ValidityStatus.INVALID, ValidityStatus.INCOMPLETE,
+            }
         )
         if not archive_only and (
             not isinstance(manifest, RegistryDocument)
