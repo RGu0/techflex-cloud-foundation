@@ -82,9 +82,11 @@ class IngestionService:
         supported_manifest_schemas: set[str] | None = None,
         payload_registry: PayloadSchemaRegistry | None = None,
         quality_gate_schemas: set[str] | None = None,
+        allow_nonvalid_force_plate_archive: bool = False,
     ) -> None:
         self._repository = repository
         self._objects = object_store
+        self._allow_nonvalid_force_plate_archive = allow_nonvalid_force_plate_archive
         self.payload_registry = payload_registry or default_payload_schema_registry()
         self._quality_gate_schemas = frozenset(
             {"raw-segment/1", "insole-session-archive/1"}
@@ -308,7 +310,14 @@ class IngestionService:
             )
         if manifest.schema_version not in self._manifest_schemas:
             raise SchemaUnsupported("最终清单模式不受支持", schema_version=manifest.schema_version)
-        if (
+        archive_only = (
+            self._allow_nonvalid_force_plate_archive
+            and manifest.schema_version == MANIFEST_SCHEMA_FOR_PAYLOAD["raw-segment/1"]
+            and manifest.local_quality_outcome in {
+                ValidityStatus.INVALID, ValidityStatus.INCOMPLETE,
+            }
+        )
+        if not archive_only and (
             not isinstance(manifest, RegistryDocument)
             or manifest.payload_schema in self._quality_gate_schemas
         ) and manifest.local_quality_outcome is not ValidityStatus.VALID:
@@ -330,6 +339,9 @@ class IngestionService:
                 session_schema=session_schema,
                 manifest_schema=manifest.schema_version,
             )
+        # An alternate registry may reuse a manifest schema for an unrelated device.
+        if archive_only and session_schema != "raw-segment/1":
+            raise SchemaUnsupported("原始采集归档只支持足压分段")
         try:
             stored = await self._objects.put_manifest(
                 context.tenant_id, session_id, manifest, expected_sha256
@@ -348,6 +360,8 @@ class IngestionService:
                     stored.object_key,
                     idempotency_key,
                     eligibility_reason=(
+                        "principal can_upload; manifest digest matched; original segments archived"
+                        if archive_only else
                         "principal can_upload; manifest digest matched; schema supported; "
                         "no quality admission gate for this schema"
                         if isinstance(manifest, RegistryDocument)
@@ -355,11 +369,13 @@ class IngestionService:
                         else _COMPLETION_ELIGIBILITY_REASON
                     ),
                     eligibility_policy_version=(
+                        "ffp-raw-archive-eligibility/1" if archive_only else
                         "registry-completion-eligibility/1"
                         if isinstance(manifest, RegistryDocument)
                         else COMPLETION_ELIGIBILITY_POLICY_VERSION
                     ),
                     completed_at=datetime.now(UTC),
+                    archive_only=archive_only,
                 ),
             )
         except Exception:

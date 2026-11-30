@@ -133,6 +133,7 @@ class SeedSettings:
     tenant_token_key_id: str = "tenant/1"
     platform_token_key_id: str = "platform/1"
     identity_key_version: str = "identity/1"
+    allow_nonvalid_force_plate_archive: bool = False
 
     def __post_init__(self) -> None:
         if self.object_backend not in {"filesystem", "aliyun-oss"}:
@@ -262,6 +263,9 @@ class SeedSettings:
             tenant_token_key_id=values.get("FEETFORCEPLATE_TENANT_TOKEN_KEY_ID", "tenant/1"),
             platform_token_key_id=values.get("FEETFORCEPLATE_PLATFORM_TOKEN_KEY_ID", "platform/1"),
             identity_key_version=values.get("FEETFORCEPLATE_IDENTITY_KEY_VERSION", "identity/1"),
+            allow_nonvalid_force_plate_archive=(
+                values.get("FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE") == "1"
+            ),
         )
 
     def license_private_key(self) -> Ed25519PrivateKey:
@@ -381,6 +385,7 @@ async def build_seed_app(
         ServiceContainer(
             ingestion=IngestionService(
                 data_repository, SegmentObjectStore(objects),
+                allow_nonvalid_force_plate_archive=settings.allow_nonvalid_force_plate_archive,
                 # RAY-825: insole archive sessions alongside force-plate raw segments.
             ),
             subjects=subjects,

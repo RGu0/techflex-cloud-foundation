@@ -1712,6 +1712,7 @@ class PostgresPlatformRepository:
         eligibility_reason: str,
         eligibility_policy_version: str,
         completed_at: datetime,
+        archive_only: bool = False,
     ) -> ManifestCompletionResponse:
         manifest = adapt_public_registered(manifest)
         failure: Exception | None = None
@@ -1915,7 +1916,7 @@ class PostgresPlatformRepository:
                         INSERT INTO ops.outbox_events (
                             event_id, event_type, tenant_id, aggregate_type,
                             aggregate_id, aggregate_version, payload
-                        ) VALUES ($1,'session.ingested.v1',$2,'screening_session',$3,$4,$5::jsonb)
+                        ) VALUES ($1,$6,$2,'screening_session',$3,$4,$5::jsonb)
                         """,
                         uuid4(),
                         context.tenant_id,
@@ -1931,6 +1932,7 @@ class PostgresPlatformRepository:
                             separators=(",", ":"),
                             ensure_ascii=False,
                         ),
+                        "session.raw.archived.v1" if archive_only else "session.ingested.v1",
                     )
                     response = ManifestCompletionResponse(
                         session_id=session_id,
