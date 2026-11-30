@@ -333,6 +333,19 @@ class SessionManifest(ContractModel):
         return self
 
 
+PENDING_FORCE_PLATE_PAYLOAD_SCHEMA = "ffp-pending-raw-segment/1"
+PENDING_FORCE_PLATE_MANIFEST_SCHEMA: Literal["ffp-pending-session-manifest/1"] = (
+    "ffp-pending-session-manifest/1"
+)
+
+
+class PendingForcePlateManifest(SessionManifest):
+    """Raw capture awaiting a data-side verdict, with no terminal quality claim."""
+
+    schema_version: Literal["ffp-pending-session-manifest/1"] = PENDING_FORCE_PLATE_MANIFEST_SCHEMA
+    local_quality_outcome: Literal[ValidityStatus.UNKNOWN]
+
+
 # RAY-825 R1: the smart-insole session is one deterministic tar.gz archive
 # split into parts after capture, so its parts carry no frame range, clock,
 # compression or cipher. Only the bytes' digest and size are verified.
@@ -374,7 +387,9 @@ class InsoleSessionManifest(ContractModel):
 
 
 AnySegmentMetadata = SegmentMetadata | ArchiveSegmentMetadata | RegisteredSegmentMetadata
-AnySessionManifest = SessionManifest | InsoleSessionManifest | RegisteredManifest
+AnySessionManifest = (
+    PendingForcePlateManifest | SessionManifest | InsoleSessionManifest | RegisteredManifest
+)
 
 # Each payload schema completes with exactly one manifest schema.
 MANIFEST_SCHEMA_FOR_PAYLOAD = {
@@ -390,12 +405,18 @@ def parse_segment_metadata(value: Any) -> AnySegmentMetadata:
     ):
         return ArchiveSegmentMetadata.model_validate(value)
     if (isinstance(value, dict)
-            and value.get("payload_schema_version", "raw-segment/1") != "raw-segment/1"):
+            and value.get("payload_schema_version", "raw-segment/1")
+            not in {"raw-segment/1", PENDING_FORCE_PLATE_PAYLOAD_SCHEMA}):
         return RegisteredSegmentMetadata.model_validate(value)
     return SegmentMetadata.model_validate(value)
 
 
 def parse_session_manifest(value: Any) -> AnySessionManifest:
+    if (
+        isinstance(value, dict)
+        and value.get("schema_version") == PENDING_FORCE_PLATE_MANIFEST_SCHEMA
+    ):
+        return PendingForcePlateManifest.model_validate(value)
     if isinstance(value, dict) and value.get("schema_version") == INSOLE_MANIFEST_SCHEMA:
         return InsoleSessionManifest.model_validate(value)
     if (isinstance(value, dict)

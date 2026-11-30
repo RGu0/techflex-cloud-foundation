@@ -66,7 +66,7 @@ only.  :mod:`techflex_cloud_foundation.analysis_dispatch` routes
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 import re
@@ -800,6 +800,22 @@ RAW_SEGMENT_SCHEMA = PayloadSchema(
         ),
     ),
 )
+
+
+def register_pending_force_plate_schema(
+    registry: PayloadSchemaRegistry, *, payload_schema: str, manifest_schema: str,
+) -> None:
+    """Register the raw frame layout with a pending-only manifest and no analyzer."""
+    registry.register(replace(
+        RAW_SEGMENT_SCHEMA,
+        schema_id=payload_schema,
+        manifest_schema=manifest_schema,
+        manifest_schema_implied=False,
+        manifest_extension=(
+            FieldSpec("ended_at", FieldKind.TIMESTAMP),
+            FieldSpec("local_quality_outcome", FieldKind.ENUM, allowed=("UNKNOWN",)),
+        ),
+    ))
 
 
 #: Product identifiers used by the smart-insole and gait-IMU archives.

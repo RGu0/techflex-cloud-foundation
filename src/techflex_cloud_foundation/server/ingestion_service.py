@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 import logging
 from typing import Any, cast
 from uuid import UUID
@@ -10,10 +12,14 @@ from techflex_cloud_foundation.contracts.capture_grants import SessionAuthorizat
 from techflex_cloud_foundation.contracts.client_sync import canonical_sha256
 from techflex_cloud_foundation.contracts.cloud import (
     MANIFEST_SCHEMA_FOR_PAYLOAD,
+    PENDING_FORCE_PLATE_MANIFEST_SCHEMA,
+    PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
     AnySegmentMetadata,
     AnySessionCreateRequest,
     AnySessionManifest,
+    IngestStatus,
     ManifestCompletionResponse,
+    PendingForcePlateManifest,
     ReceivedSegment,
     SegmentAcknowledgement,
     SegmentListResponse,
@@ -26,6 +32,7 @@ from techflex_cloud_foundation.object_store import ObjectStoreError, ObjectStore
 from techflex_cloud_foundation.payload_contracts import (
     PayloadSchemaRegistry,
     default_payload_schema_registry,
+    register_pending_force_plate_schema,
 )
 from techflex_cloud_foundation.platform_errors import (
     DigestMismatch,
@@ -38,6 +45,7 @@ from techflex_cloud_foundation.server.auth import TerminalContext
 from techflex_cloud_foundation.server.ingestion_contracts import (
     RegistryDocument,
     adapt_public_registered,
+    parse_registered,
     parse_session,
 )
 from techflex_cloud_foundation.server.principal import (
@@ -45,6 +53,7 @@ from techflex_cloud_foundation.server.principal import (
     coerce_ingestion_principal,
 )
 from techflex_cloud_foundation.server.segment_store import SegmentObjectStore as ObjectStore
+from techflex_cloud_foundation.server.segment_store import manifest_object_key, segment_object_key
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +63,17 @@ COMPLETION_ELIGIBILITY_POLICY_VERSION = "seed-completion-eligibility/1"
 _COMPLETION_ELIGIBILITY_REASON = (
     "principal can_upload; manifest digest matched; schema supported; local quality gate VALID"
 )
+_PENDING_ELIGIBILITY_REASON = (
+    "principal can_upload; manifest digest matched; awaiting authorized data-side review"
+)
+_MAX_PENDING_CAPTURE_BYTES = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class PendingCaptureArtifacts:
+    manifest_sha256: str
+    manifest: PendingForcePlateManifest
+    segments: dict[int, bytes]
 
 
 def _require_terminal_request(
@@ -82,10 +102,18 @@ class IngestionService:
         supported_manifest_schemas: set[str] | None = None,
         payload_registry: PayloadSchemaRegistry | None = None,
         quality_gate_schemas: set[str] | None = None,
+        allow_pending_force_plate: bool = False,
+        pending_force_plate_tenants: frozenset[UUID] | None = None,
     ) -> None:
         self._repository = repository
         self._objects = object_store
+        self._pending_force_plate_tenants = pending_force_plate_tenants
         self.payload_registry = payload_registry or default_payload_schema_registry()
+        if allow_pending_force_plate:
+            register_pending_force_plate_schema(
+                self.payload_registry, payload_schema=PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
+                manifest_schema=PENDING_FORCE_PLATE_MANIFEST_SCHEMA,
+            )
         self._quality_gate_schemas = frozenset(
             {"raw-segment/1", "insole-session-archive/1"}
             if quality_gate_schemas is None else quality_gate_schemas
@@ -94,10 +122,18 @@ class IngestionService:
             supported_payload_schemas if supported_payload_schemas is not None
             else self.payload_registry.schema_ids
         )
+        if allow_pending_force_plate:
+            self._payload_schemas |= {PENDING_FORCE_PLATE_PAYLOAD_SCHEMA}
+        else:
+            self._payload_schemas -= {PENDING_FORCE_PLATE_PAYLOAD_SCHEMA}
         self._manifest_schemas = frozenset(
             supported_manifest_schemas if supported_manifest_schemas is not None
             else (self.payload_registry.get(s).manifest_schema for s in self._payload_schemas)
         )
+        if allow_pending_force_plate:
+            self._manifest_schemas |= {PENDING_FORCE_PLATE_MANIFEST_SCHEMA}
+        else:
+            self._manifest_schemas -= {PENDING_FORCE_PLATE_MANIFEST_SCHEMA}
 
     def parse_session(self, document: Any) -> Any:
         return parse_session(document, self.payload_registry)
@@ -124,6 +160,12 @@ class IngestionService:
                 "客户端原始分段模式不受支持",
                 schema_version=request.versions.payload_schema,
             )
+        if (
+            request.versions.payload_schema == PENDING_FORCE_PLATE_PAYLOAD_SCHEMA
+            and self._pending_force_plate_tenants is not None
+            and context.tenant_id not in self._pending_force_plate_tenants
+        ):
+            raise TenantAccessDenied("当前机构未开启 integration 会话判定")
         _require_terminal_request(context, request)
         return cast(
             "SessionCreateResponse",
@@ -156,6 +198,11 @@ class IngestionService:
         if metadata.payload_schema_version not in self._payload_schemas:
             raise SchemaUnsupported(
                 "分段模式不受支持", schema_version=metadata.payload_schema_version
+            )
+        if metadata.payload_schema_version == PENDING_FORCE_PLATE_PAYLOAD_SCHEMA:
+            metadata = parse_registered(
+                metadata.model_dump(mode="json"), "segment", PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
+                self.payload_registry,
             )
         session = await self._session(context, session_id)
         if session.request.versions.payload_schema != metadata.payload_schema_version:
@@ -308,7 +355,8 @@ class IngestionService:
             )
         if manifest.schema_version not in self._manifest_schemas:
             raise SchemaUnsupported("最终清单模式不受支持", schema_version=manifest.schema_version)
-        if (
+        pending = isinstance(manifest, PendingForcePlateManifest)
+        if not pending and (
             not isinstance(manifest, RegistryDocument)
             or manifest.payload_schema in self._quality_gate_schemas
         ) and manifest.local_quality_outcome is not ValidityStatus.VALID:
@@ -319,17 +367,35 @@ class IngestionService:
         session = await self._session(context, session_id)
         # RAY-825: a session completes only with its payload schema's manifest.
         session_schema = session.request.versions.payload_schema
-        expected_schema = (
-            self.payload_registry.get(session_schema).manifest_schema
-            if isinstance(session.request, RegistryDocument)
-            else MANIFEST_SCHEMA_FOR_PAYLOAD.get(session_schema)
-        )
+        expected_schema: str | None
+        if session_schema == PENDING_FORCE_PLATE_PAYLOAD_SCHEMA:
+            expected_schema = PENDING_FORCE_PLATE_MANIFEST_SCHEMA
+        elif isinstance(session.request, RegistryDocument):
+            expected_schema = self.payload_registry.get(session_schema).manifest_schema
+        else:
+            expected_schema = MANIFEST_SCHEMA_FOR_PAYLOAD.get(session_schema)
         if expected_schema != manifest.schema_version:
             raise SchemaUnsupported(
                 "最终清单模式与会话模式不一致",
                 session_schema=session_schema,
                 manifest_schema=manifest.schema_version,
             )
+        eligibility_reason = _COMPLETION_ELIGIBILITY_REASON
+        eligibility_policy = COMPLETION_ELIGIBILITY_POLICY_VERSION
+        if pending:
+            eligibility_reason = _PENDING_ELIGIBILITY_REASON
+            eligibility_policy = "ffp-pending-completion-eligibility/1"
+            manifest = parse_registered(
+                manifest.model_dump(mode="json"), "manifest", PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
+                self.payload_registry,
+            )
+        elif isinstance(manifest, RegistryDocument):
+            eligibility_policy = "registry-completion-eligibility/1"
+            if manifest.payload_schema not in self._quality_gate_schemas:
+                eligibility_reason = (
+                    "principal can_upload; manifest digest matched; schema supported; "
+                    "no quality admission gate for this schema"
+                )
         try:
             stored = await self._objects.put_manifest(
                 context.tenant_id, session_id, manifest, expected_sha256
@@ -347,18 +413,8 @@ class IngestionService:
                     expected_sha256,
                     stored.object_key,
                     idempotency_key,
-                    eligibility_reason=(
-                        "principal can_upload; manifest digest matched; schema supported; "
-                        "no quality admission gate for this schema"
-                        if isinstance(manifest, RegistryDocument)
-                        and manifest.payload_schema not in self._quality_gate_schemas
-                        else _COMPLETION_ELIGIBILITY_REASON
-                    ),
-                    eligibility_policy_version=(
-                        "registry-completion-eligibility/1"
-                        if isinstance(manifest, RegistryDocument)
-                        else COMPLETION_ELIGIBILITY_POLICY_VERSION
-                    ),
+                    eligibility_reason=eligibility_reason,
+                    eligibility_policy_version=eligibility_policy,
                     completed_at=datetime.now(UTC),
                 ),
             )
@@ -368,6 +424,60 @@ class IngestionService:
             ):
                 await self._discard(stored.object_key)
             raise
+
+    async def require_pending_capture(
+        self,
+        context: IngestionPrincipal | TerminalContext,
+        session_id: UUID,
+        manifest_sha256: str,
+    ) -> None:
+        """Check the terminal binding, receipt and current consent before review."""
+        principal = coerce_ingestion_principal(context)
+        principal.ensure_can_upload()
+        session = await self._session(principal, session_id)
+        if session.request.client_installation_id != principal.terminal_id:
+            raise TenantAccessDenied("会话不属于当前终端", session_id=str(session_id))
+        if (
+            PENDING_FORCE_PLATE_PAYLOAD_SCHEMA not in self._payload_schemas
+            or session.request.versions.payload_schema != PENDING_FORCE_PLATE_PAYLOAD_SCHEMA
+        ):
+            raise SchemaUnsupported("会话不支持受控解封")
+        if (
+            session.ingest_status is not IngestStatus.INGESTED
+            or session.manifest_sha256 != manifest_sha256
+        ):
+            raise DigestMismatch("待判定会话的清单与云端回执不一致")
+        if not await self._repository.is_consent_active(
+            principal.tenant_id, session.request.consent_record_id,
+        ):
+            raise TenantAccessDenied("待判定会话的受试者同意不可用")
+
+    async def read_pending_artifacts(
+        self,
+        context: IngestionPrincipal | TerminalContext,
+        session_id: UUID,
+        manifest_sha256: str,
+    ) -> PendingCaptureArtifacts:
+        """Read verified ciphertext for the internal integration reviewer."""
+        await self.require_pending_capture(context, session_id, manifest_sha256)
+        tenant_id = context.tenant_id
+        manifest_bytes = await self._objects.read(
+            manifest_object_key(tenant_id, session_id, manifest_sha256)
+        )
+        if sha256(manifest_bytes).hexdigest() != manifest_sha256:
+            raise DigestMismatch("已入库清单的文件摘要不一致")
+        manifest = PendingForcePlateManifest.model_validate_json(manifest_bytes)
+        if manifest.total_bytes > _MAX_PENDING_CAPTURE_BYTES:
+            raise SchemaUnsupported("待判定会话超过解封处理上限")
+        segments = {}
+        for part in manifest.segments:
+            ciphertext = await self._objects.read(
+                segment_object_key(tenant_id, session_id, part.index, part.sha256)
+            )
+            if len(ciphertext) != part.size_bytes or sha256(ciphertext).hexdigest() != part.sha256:
+                raise DigestMismatch("已入库分段的文件摘要不一致", index=part.index)
+            segments[part.index] = ciphertext
+        return PendingCaptureArtifacts(manifest_sha256, manifest, segments)
 
     async def get_status(
         self, context: IngestionPrincipal | TerminalContext, session_id: UUID

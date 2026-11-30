@@ -23,10 +23,12 @@ import pytest
 
 from techflex_cloud_foundation.contracts.client_sync import canonical_sha256
 from techflex_cloud_foundation.contracts.cloud import (
+    PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
     ConsentCreateRequest,
     ConsentRevokeRequest,
     ExternalIdentifierInput,
     ManifestSegment,
+    PendingForcePlateManifest,
     SegmentMetadata,
     SessionCreateRequest,
     SessionManifest,
@@ -45,6 +47,10 @@ from techflex_cloud_foundation.platform_errors import (
 )
 from techflex_cloud_foundation.schema import RoleMissing, apply_migrations
 from techflex_cloud_foundation.server.ingestion_service import IngestionService
+from techflex_cloud_foundation.server.pending_force_plate_review import (
+    PendingReviewRequest,
+    PostgresPendingReviewRepository,
+)
 from techflex_cloud_foundation.server.postgres import PostgresPlatformRepository, tenant_transaction
 from techflex_cloud_foundation.server.principal import IngestionPrincipal
 from techflex_cloud_foundation.server.segment_store import SegmentObjectStore
@@ -273,6 +279,84 @@ def _key(session_id: UUID, tenant: Tenant, metadata: SegmentMetadata) -> str:
         f"tenants/{tenant.tenant_id}/sessions/{session_id}/segments/"
         f"{metadata.segment_index}-{metadata.sha256}.ffps"
     )
+
+
+def test_pending_force_plate_remains_unknown_after_repository_reload(cluster: Cluster) -> None:
+    async def body(h: Harness) -> None:
+        tenant = await h.tenant()
+        _, original = await h.session(tenant)
+        request = original.model_copy(update={
+            "session_id": uuid4(),
+            "versions": original.versions.model_copy(update={
+                "payload_schema": PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
+            }),
+        })
+        objects = SegmentObjectStore(InMemoryObjectStore())
+        service = IngestionService(h.repository, objects, allow_pending_force_plate=True)
+        await service.create_session(tenant.principal, request, "pending-create")
+
+        payload = bytes([254, 255, 0, 255])
+        segment = _segment(0, payload).model_copy(update={
+            "payload_schema_version": PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
+        })
+
+        async def chunks():
+            yield payload
+
+        await service.put_segment(tenant.principal, request.session_id, 0, segment, chunks())
+        pending = PendingForcePlateManifest.model_validate({
+            **_manifest(segment).model_dump(exclude={"schema_version"}),
+            "local_quality_outcome": "UNKNOWN",
+        })
+        digest = canonical_sha256(pending)
+        await service.complete_session(
+            tenant.principal, request.session_id, pending, digest, "pending-complete",
+        )
+
+        reloaded = IngestionService(
+            PostgresPlatformRepository(h.pool), objects, allow_pending_force_plate=True,
+        )
+        status = await reloaded.get_status(tenant.principal, request.session_id)
+        assert status.ingest_status == "INGESTED"
+        assert status.validity_status == "UNKNOWN"
+        assert status.report_status == "NOT_AVAILABLE"
+        replay = await reloaded.complete_session(
+            tenant.principal, request.session_id, pending, digest, "pending-complete",
+        )
+        assert replay.idempotent_replay
+        assert replay.manifest_sha256 == digest
+
+        async def platform_role(connection):
+            await connection.execute("SET ROLE ffp_platform_app")
+
+        async with asyncpg.create_pool(
+            host=cluster.socket_dir, port=cluster.port, user="postgres", database=DB,
+            min_size=1, max_size=1, setup=platform_role,
+        ) as platform_pool:
+            reviews = PostgresPendingReviewRepository(platform_pool)
+            assert await reviews.get(tenant.principal, request.session_id, digest) is None
+            actor = uuid4()
+            review = PendingReviewRequest(
+                manifest_sha256=digest, verdict="VALID", completed=(True, True, True, True),
+            )
+            decision = await reviews.decide(tenant.principal, request.session_id, review, actor)
+            assert decision.report_status == "PENDING"
+            published = await reviews.publish(
+                tenant.principal, request.session_id, review,
+                {"session_id": str(request.session_id), "kind": "BASIC", "status": "BASIC_READY"},
+            )
+            assert published.report_status == "READY"
+            after = await reviews.get(tenant.principal, request.session_id, digest)
+            assert after == published
+            other = await h.tenant()
+            assert await reviews.get(other.principal, request.session_id, digest) is None
+            row = await h.admin.fetchrow(
+                "SELECT actor_id, manifest_sha256 FROM ops.ffp_pending_reviews WHERE session_id=$1",
+                request.session_id,
+            )
+            assert (row["actor_id"], row["manifest_sha256"]) == (actor, digest)
+
+    _run(cluster, body)
 
 
 # ------------------------------------------------------------------ isolation

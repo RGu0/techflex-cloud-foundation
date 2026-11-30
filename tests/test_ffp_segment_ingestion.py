@@ -5,11 +5,20 @@ import hashlib
 import unittest
 from uuid import uuid4
 
+from pydantic import ValidationError
+
+from techflex_cloud_foundation.contracts.client_sync import canonical_sha256
 from techflex_cloud_foundation.contracts.cloud import (
+    PENDING_FORCE_PLATE_MANIFEST_SCHEMA,
+    PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
+    ManifestSegment,
+    PendingForcePlateManifest,
     SegmentMetadata,
     SessionCreateRequest,
+    SessionManifest,
     SessionVersions,
     TestProtocol,
+    parse_session_manifest,
 )
 from techflex_cloud_foundation.object_store import InMemoryObjectStore
 from techflex_cloud_foundation.platform_errors import (
@@ -118,6 +127,76 @@ class SegmentIngestionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(first.idempotent_replay)
         self.assertTrue(second.idempotent_replay)
         self.assertEqual(self.objects.object_count, 1)
+
+    async def test_pending_pressure_capture_requires_integration_opt_in(self) -> None:
+        session_id = uuid4()
+        request = self.request.model_copy(update={
+            "session_id": session_id,
+            "versions": self.request.versions.model_copy(update={
+                "payload_schema": PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
+            }),
+        })
+        with self.assertRaises(SchemaUnsupported):
+            await self.service.create_session(self.context, request, "pending-create")
+        service = IngestionService(
+            self.repository, SegmentObjectStore(self.objects), allow_pending_force_plate=True,
+        )
+        parsed = service.parse_session(request.model_dump(mode="json"))
+        await service.create_session(self.context, parsed, "pending-create")
+        raw = bytes([0, 254, 255])
+        segment = SegmentMetadata.model_validate({
+            **self.metadata(raw).model_dump(),
+            "payload_schema_version": PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
+        })
+        receipt = await service.put_segment(self.context, session_id, 0, segment, chunks(raw))
+        self.assertEqual(await self.objects.read(receipt.object_key), raw)
+        formal = SessionManifest(
+            segment_count=1, total_frames=segment.frame_count, total_bytes=len(raw),
+            segments=(ManifestSegment(
+                index=0, sha256=segment.sha256, size_bytes=len(raw), frame_count=segment.frame_count,
+            ),),
+            ended_at=datetime.now(UTC), local_quality_outcome="VALID",
+        )
+        with self.assertRaises(SchemaUnsupported):
+            await service.complete_session(
+                self.context, session_id, formal, canonical_sha256(formal), "formal-complete",
+            )
+        candidate = {
+            **formal.model_dump(mode="json"),
+            "schema_version": PENDING_FORCE_PLATE_MANIFEST_SCHEMA,
+        }
+        with self.assertRaises(ValidationError):
+            parse_session_manifest(candidate)
+        pending = parse_session_manifest({**candidate, "local_quality_outcome": "UNKNOWN"})
+        self.assertIsInstance(pending, PendingForcePlateManifest)
+        digest = canonical_sha256(pending)
+        complete = await service.complete_session(
+            self.context, session_id, pending, digest, "pending-complete",
+        )
+        self.assertEqual(complete.manifest_sha256, digest)
+        replay = await service.complete_session(
+            self.context, session_id, pending, digest, "pending-complete",
+        )
+        self.assertTrue(replay.idempotent_replay)
+        status = await service.get_status(self.context, session_id)
+        self.assertEqual(status.ingest_status, "INGESTED")
+        self.assertEqual(status.validity_status, "UNKNOWN")
+        self.assertEqual(status.report_status, "NOT_AVAILABLE")
+        opened = await service.read_pending_artifacts(self.context, session_id, digest)
+        self.assertEqual(opened.manifest_sha256, digest)
+        self.assertEqual(opened.segments, {0: raw})
+        with self.assertRaises(DigestMismatch):
+            await service.read_pending_artifacts(self.context, session_id, "f" * 64)
+        with self.assertRaises(TenantAccessDenied):
+            await service.read_pending_artifacts(
+                TerminalContext(
+                    tenant_id=self.tenant_id,
+                    terminal_id=uuid4(),
+                    expires_at=self.context.expires_at,
+                ),
+                session_id,
+                digest,
+            )
 
     async def test_upload_denial_also_blocks_existing_segment_replay(self) -> None:
         payload = b"immutable segment accepted before upload was disabled"

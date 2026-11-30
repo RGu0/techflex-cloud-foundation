@@ -54,6 +54,11 @@ from techflex_cloud_foundation.server.insole_inventory.postgres import (
     PostgresInsoleInventoryRepository,
 )
 from techflex_cloud_foundation.server.insole_inventory.service import InsoleInventoryService
+from techflex_cloud_foundation.server.pending_force_plate_review import (
+    PendingReviewConfiguration,
+    PendingReviewService,
+    PostgresPendingReviewRepository,
+)
 from techflex_cloud_foundation.server.postgres import PostgresPlatformRepository
 from techflex_cloud_foundation.server.segment_store import SegmentObjectStore
 from techflex_cloud_foundation.server.subject_service import (
@@ -288,6 +293,7 @@ async def build_seed_app(
     *,
     pool_factory: Callable[..., Any] | None = None,
     object_store_factory: Callable[[SeedSettings], Any] | None = None,
+    pending_review: PendingReviewConfiguration | None = None,
 ) -> FastAPI:
     if pool_factory is None:
         import asyncpg  # type: ignore[import-untyped]
@@ -377,11 +383,23 @@ async def build_seed_app(
     # D10 and identity recovery share one reader: ACTIVE subjects only, decrypt
     # failures masked, and called only after the sensitive grant is used.
     identity_reader = PostgresRecoveryIdentityReader(tenant_pool, identity)
+    ingestion = IngestionService(
+        data_repository, SegmentObjectStore(objects),
+        allow_pending_force_plate=pending_review is not None,
+        pending_force_plate_tenants=(
+            pending_review.allowed_tenants if pending_review is not None else None
+        ),
+    )
     app = create_app(
         ServiceContainer(
-            ingestion=IngestionService(
-                data_repository, SegmentObjectStore(objects),
-                # RAY-825: insole archive sessions alongside force-plate raw segments.
+            ingestion=ingestion,
+            pending_review=(
+                PendingReviewService(
+                    ingestion, PostgresPendingReviewRepository(platform_pool),
+                    pending_review.processor, allowed_tenants=pending_review.allowed_tenants,
+                    key_id=pending_review.key_id, key_public_pem=pending_review.key_public_pem,
+                )
+                if pending_review is not None else None
             ),
             subjects=subjects,
             heartbeats=DeviceHeartbeatService(data_repository),
@@ -471,11 +489,14 @@ async def serve_seed(
     *,
     pool_factory: Callable[..., Any] | None = None,
     server_factory: Callable[[Any], Any] | None = None,
+    pending_review: PendingReviewConfiguration | None = None,
 ) -> None:
     import uvicorn
 
     resolved_settings = settings or SeedSettings.from_env()
-    app = await build_seed_app(resolved_settings, pool_factory=pool_factory)
+    app = await build_seed_app(
+        resolved_settings, pool_factory=pool_factory, pending_review=pending_review,
+    )
     host = os.environ.get("FEETFORCEPLATE_BIND_HOST", "127.0.0.1")
     port = int(os.environ.get("FEETFORCEPLATE_BIND_PORT", "8743"))
     config = uvicorn.Config(
