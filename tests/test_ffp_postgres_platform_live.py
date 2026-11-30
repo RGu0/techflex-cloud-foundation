@@ -33,6 +33,7 @@ from techflex_cloud_foundation.contracts.cloud import (
     SessionVersions,
     SubjectCreateRequest,
     TestProtocol,
+    ValidityStatus,
 )
 from techflex_cloud_foundation.object_store import InMemoryObjectStore
 from techflex_cloud_foundation.platform_errors import (
@@ -690,6 +691,48 @@ def test_complete_manifest_records_a_receipt_and_replays_it(cluster: Cluster) ->
             await h.repository.register_segment(
                 a.principal, session_id, seg, _key(session_id, a, seg)
             )
+
+    _run(cluster, body)
+
+
+@pytest.mark.parametrize("quality", [ValidityStatus.INVALID, ValidityStatus.INCOMPLETE])
+def test_nonvalid_force_plate_archives_in_postgres(
+    cluster: Cluster, quality: ValidityStatus,
+) -> None:
+    async def body(h: Harness) -> None:
+        tenant = await h.tenant()
+        session_id, _ = await h.session(tenant)
+        objects = SegmentObjectStore(InMemoryObjectStore())
+        service = IngestionService(
+            h.repository, objects, allow_nonvalid_force_plate_archive=True,
+        )
+        payload = b"original-opaque-segment"
+
+        async def chunks() -> AsyncIterator[bytes]:
+            yield payload
+
+        segment = _segment(0, payload)
+        await service.put_segment(tenant.principal, session_id, 0, segment, chunks())
+        manifest = _manifest(segment).model_copy(update={"local_quality_outcome": quality})
+        digest = canonical_sha256(manifest)
+        receipt = await service.complete_session(
+            tenant.principal, session_id, manifest, digest, "archive-raw",
+        )
+        replay = await service.complete_session(
+            tenant.principal, session_id, manifest, digest, "archive-raw",
+        )
+
+        assert (receipt.session_id, receipt.manifest_sha256) == (session_id, digest)
+        assert not receipt.idempotent_replay and replay.idempotent_replay
+        assert (replay.session_id, replay.manifest_sha256) == (session_id, digest)
+        assert await objects.read(_key(session_id, tenant, segment)) == payload
+        status = await service.get_status(tenant.principal, session_id)
+        assert (status.ingest_status, status.validity_status) == ("INGESTED", quality)
+        assert (status.analysis_status, status.report_status) == ("NOT_REQUESTED", "NOT_AVAILABLE")
+        events = await h.admin.fetch(
+            "SELECT event_type FROM ops.outbox_events WHERE aggregate_id = $1", session_id,
+        )
+        assert [row["event_type"] for row in events] == ["session.raw.archived.v1"]
 
     _run(cluster, body)
 
