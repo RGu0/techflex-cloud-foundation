@@ -125,3 +125,12 @@ product-specific error mappings, endpoint idempotency DTOs and native-client
 integration belong to the application delivery. No successful execution here
 proves that a business service has registered a product, been deployed, or
 passed another-language tests.
+
+## 足压原始分段归档
+
+在专用 integration 实例设置 `FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1`，
+可通过现有 `raw-segment/1` 上传和 `session-manifest/1` 完成接口归档新会话，
+包括本地质量状态为 `INVALID` 或 `INCOMPLETE` 的会话。完成回执保留同一会话
+和清单摘要，状态接口返回 `INGESTED` 及原质量状态。归档生成
+`session.raw.archived.v1` 事件。正式分析仍使用 `session.ingested.v1`。
+该选项默认关闭，只控制新上传的接收，无需服务端解封密钥。

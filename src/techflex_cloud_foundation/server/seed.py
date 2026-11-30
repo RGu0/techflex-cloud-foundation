@@ -54,11 +54,6 @@ from techflex_cloud_foundation.server.insole_inventory.postgres import (
     PostgresInsoleInventoryRepository,
 )
 from techflex_cloud_foundation.server.insole_inventory.service import InsoleInventoryService
-from techflex_cloud_foundation.server.pending_force_plate_review import (
-    PendingReviewConfiguration,
-    PendingReviewService,
-    PostgresPendingReviewRepository,
-)
 from techflex_cloud_foundation.server.postgres import PostgresPlatformRepository
 from techflex_cloud_foundation.server.segment_store import SegmentObjectStore
 from techflex_cloud_foundation.server.subject_service import (
@@ -138,6 +133,7 @@ class SeedSettings:
     tenant_token_key_id: str = "tenant/1"
     platform_token_key_id: str = "platform/1"
     identity_key_version: str = "identity/1"
+    allow_nonvalid_force_plate_archive: bool = False
 
     def __post_init__(self) -> None:
         if self.object_backend not in {"filesystem", "aliyun-oss"}:
@@ -267,6 +263,9 @@ class SeedSettings:
             tenant_token_key_id=values.get("FEETFORCEPLATE_TENANT_TOKEN_KEY_ID", "tenant/1"),
             platform_token_key_id=values.get("FEETFORCEPLATE_PLATFORM_TOKEN_KEY_ID", "platform/1"),
             identity_key_version=values.get("FEETFORCEPLATE_IDENTITY_KEY_VERSION", "identity/1"),
+            allow_nonvalid_force_plate_archive=(
+                values.get("FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE") == "1"
+            ),
         )
 
     def license_private_key(self) -> Ed25519PrivateKey:
@@ -293,7 +292,6 @@ async def build_seed_app(
     *,
     pool_factory: Callable[..., Any] | None = None,
     object_store_factory: Callable[[SeedSettings], Any] | None = None,
-    pending_review: PendingReviewConfiguration | None = None,
 ) -> FastAPI:
     if pool_factory is None:
         import asyncpg  # type: ignore[import-untyped]
@@ -383,23 +381,12 @@ async def build_seed_app(
     # D10 and identity recovery share one reader: ACTIVE subjects only, decrypt
     # failures masked, and called only after the sensitive grant is used.
     identity_reader = PostgresRecoveryIdentityReader(tenant_pool, identity)
-    ingestion = IngestionService(
-        data_repository, SegmentObjectStore(objects),
-        allow_pending_force_plate=pending_review is not None,
-        pending_force_plate_tenants=(
-            pending_review.allowed_tenants if pending_review is not None else None
-        ),
-    )
     app = create_app(
         ServiceContainer(
-            ingestion=ingestion,
-            pending_review=(
-                PendingReviewService(
-                    ingestion, PostgresPendingReviewRepository(platform_pool),
-                    pending_review.processor, allowed_tenants=pending_review.allowed_tenants,
-                    key_id=pending_review.key_id, key_public_pem=pending_review.key_public_pem,
-                )
-                if pending_review is not None else None
+            ingestion=IngestionService(
+                data_repository, SegmentObjectStore(objects),
+                allow_nonvalid_force_plate_archive=settings.allow_nonvalid_force_plate_archive,
+                # RAY-825: insole archive sessions alongside force-plate raw segments.
             ),
             subjects=subjects,
             heartbeats=DeviceHeartbeatService(data_repository),
@@ -489,14 +476,11 @@ async def serve_seed(
     *,
     pool_factory: Callable[..., Any] | None = None,
     server_factory: Callable[[Any], Any] | None = None,
-    pending_review: PendingReviewConfiguration | None = None,
 ) -> None:
     import uvicorn
 
     resolved_settings = settings or SeedSettings.from_env()
-    app = await build_seed_app(
-        resolved_settings, pool_factory=pool_factory, pending_review=pending_review,
-    )
+    app = await build_seed_app(resolved_settings, pool_factory=pool_factory)
     host = os.environ.get("FEETFORCEPLATE_BIND_HOST", "127.0.0.1")
     port = int(os.environ.get("FEETFORCEPLATE_BIND_PORT", "8743"))
     config = uvicorn.Config(

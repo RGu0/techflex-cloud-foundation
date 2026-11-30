@@ -37,7 +37,6 @@ FOUNDATION_STEPS = (
     "0021_registry_ingestion",
     "0022_tenant_status_gate",
     "0023_object_store_failure_problems",
-    "0024_ffp_pending_review",
 )
 
 
@@ -67,7 +66,6 @@ def test_plan_follows_the_installer_order_and_the_ledger_precedes_later_migratio
         "0021_registry_ingestion",
         "0022_tenant_status_gate",
         "0023_object_store_failure_problems",
-        "0024_ffp_pending_review",
     ]
     # 0008 follows 0010_session_expected_manifest: it ran after the role step,
     # so the plan pauses there until the backup role exists.
@@ -303,7 +301,6 @@ def test_a_database_installed_the_old_way_is_adopted_and_matches_a_fresh_one(
         if s.probe is not None
         and s.step_id != "0017_schema_migrations"
         and s.step_id not in DRIFT_STEPS
-        and s.step_id not in FOUNDATION_STEPS
     }
     assert set(report.baseline) == probed
     assert set(DRIFT_STEPS) <= set(report.applied)  # the 0016-state installer never had them

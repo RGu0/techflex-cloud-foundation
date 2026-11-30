@@ -451,10 +451,7 @@ def test_migration_0023_grants_only_the_columns_it_updates() -> None:
 
     ids = [step.step_id for step in DEFAULT_PLAN]
     step = DEFAULT_PLAN[ids.index("0023_object_store_failure_problems")]
-    assert (
-        ids.index("0023_object_store_failure_problems")
-        > ids.index("0022_tenant_status_gate")
-    )
+    assert ids.index("0023_object_store_failure_problems") == len(ids) - 1
     assert step.converges
     sql = load_step_sql(step)
     assert (

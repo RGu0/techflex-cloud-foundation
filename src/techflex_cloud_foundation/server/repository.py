@@ -1489,6 +1489,7 @@ class InMemoryPlatformRepository:
         eligibility_reason: str,
         eligibility_policy_version: str,
         completed_at: datetime,
+        archive_only: bool = False,
     ) -> ManifestCompletionResponse:
         manifest = adapt_public_registered(manifest)
         session = self._session(context, session_id)
@@ -1585,7 +1586,7 @@ class InMemoryPlatformRepository:
         next_version = session.aggregate_version + 1
         event = EventEnvelope(
             event_id=uuid4(),
-            event_type="session.ingested.v1",
+            event_type=("session.raw.archived.v1" if archive_only else "session.ingested.v1"),
             occurred_at=verified_at,
             producer="ingestion",
             tenant_id=context.tenant_id,

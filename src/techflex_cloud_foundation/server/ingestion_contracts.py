@@ -13,11 +13,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, model_serializer
 
-from techflex_cloud_foundation.contracts.cloud import (
-    PENDING_FORCE_PLATE_PAYLOAD_SCHEMA,
-    SessionCreateRequest,
-    ValidityStatus,
-)
+from techflex_cloud_foundation.contracts.cloud import SessionCreateRequest, ValidityStatus
 from techflex_cloud_foundation.payload_contracts import (
     CORE_SESSION_FIELDS,
     CORE_VERSION_FIELDS,
@@ -122,7 +118,7 @@ def restored_document(
 def parse_session(document: Any, registry: PayloadSchemaRegistry) -> Any:
     versions = document.get("versions", {}) if isinstance(document, dict) else {}
     schema_id = versions.get("payload_schema") if isinstance(versions, dict) else None
-    if schema_id in ("raw-segment/1", PENDING_FORCE_PLATE_PAYLOAD_SCHEMA) or (
+    if schema_id == "raw-segment/1" or (
         schema_id == "insole-session-archive/1" and (
             bool(LEGACY_FIELDS.intersection(document))
             or bool(LEGACY_VERSIONS.intersection(versions))

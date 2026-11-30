@@ -272,9 +272,4 @@ DEFAULT_PLAN: tuple[MigrationStep, ...] = (
         "badbefacce6aebc9ae9f31d472ac00fb20fc4bf626a5cd8f1bcc0dfd34bce5d0",
         converges=True,
     ),
-    _file(
-        "0024_ffp_pending_review",
-        "da663bd5353b1443cd4b5a4cc23d8c6def800404fa6e641eec4d817da479adf2",
-        probe=Probe(relation="ops.ffp_pending_reviews"),
-    ),
 )

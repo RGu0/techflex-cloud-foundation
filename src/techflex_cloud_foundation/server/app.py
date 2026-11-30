@@ -43,7 +43,6 @@ from techflex_cloud_foundation.contracts.cloud import (
     InsoleSessionManifest,
     SessionCreateRequest,
     SessionManifest,
-    Sha256Hex,
     SubjectCreateRequest,
     SubjectResolveRequest,
     parse_session_manifest,
@@ -118,10 +117,6 @@ from techflex_cloud_foundation.server.ingestion_contracts import (
 )
 from techflex_cloud_foundation.server.ingestion_service import IngestionService
 from techflex_cloud_foundation.server.operations_auth import OperationsTokenIssuer
-from techflex_cloud_foundation.server.pending_force_plate_review import (
-    PendingReviewRequest,
-    PendingReviewService,
-)
 from techflex_cloud_foundation.server.principal import (
     IngestionPrincipal,
     legacy_terminal_principal,
@@ -170,7 +165,6 @@ class ServiceContainer:
     insole_inventory: Any = None
     subject_sync: Any = None
     terminal_diagnostics: Any = None
-    pending_review: PendingReviewService | None = None
 
 
 # RAY-834: database failures a retry can cure; RAY-1028 adds an object store
@@ -555,42 +549,6 @@ def create_app(container: ServiceContainer) -> FastAPI:
         return cast(PlatformAccessContext, await container.platform_identities.verify_access_token(token))
 
     PlatformAccessDependency = Annotated[PlatformAccessContext, Depends(platform_context)]
-
-    if container.pending_review is not None:
-        pending_review = container.pending_review
-
-        @app.get("/v1/pending-review/receiver")
-        async def get_pending_review_receiver(
-            request: Request, context: TerminalDataDependency,
-        ) -> Any:
-            return _data_response(request, pending_review.public_key(context))
-
-        @app.post("/v1/sessions/{session_id}/pending-review")
-        async def submit_pending_review(
-            request: Request, session_id: UUID, body: PendingReviewRequest,
-            context: TerminalDataDependency,
-            reviewer: Annotated[str, Header(alias="X-Review-Authorization")],
-        ) -> Any:
-            result = await pending_review.submit(
-                context, await platform_context(reviewer), session_id, body,
-            )
-            return _data_response(request, {
-                "session_id": session_id, "manifest_sha256": body.manifest_sha256,
-                "report_status": result.report_status,
-                **result.model_dump(mode="json"),
-            })
-
-        @app.get("/v1/sessions/{session_id}/pending-review")
-        async def get_pending_review(
-            request: Request, session_id: UUID, manifest_sha256: Sha256Hex,
-            context: TerminalDataDependency,
-        ) -> Any:
-            result = await pending_review.status(context, session_id, manifest_sha256)
-            return _data_response(request, {
-                "session_id": session_id, "manifest_sha256": manifest_sha256,
-                "report_status": result.report_status if result else "PENDING",
-                **(result.model_dump(mode="json") if result else {}),
-            })
 
     async def migration_platform_context(
         authorization: Annotated[str, Header(alias="Authorization")],

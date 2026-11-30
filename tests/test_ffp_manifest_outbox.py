@@ -251,5 +251,29 @@ class ManifestOutboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.repository.events("session.ingested.v1"), ())
 
 
+    async def test_invalid_capture_can_be_archived_without_formal_analysis(self) -> None:
+        await self.upload(0)
+        await self.upload(1)
+        archive_service = IngestionService(
+            self.repository, SegmentObjectStore(self.objects),
+            allow_nonvalid_force_plate_archive=True,
+        )
+        manifest = self.manifest(quality="INVALID")
+        digest = canonical_sha256(manifest)
+        receipt = await archive_service.complete_session(
+            self.context, self.session_id, manifest, digest, "archive-invalid",
+        )
+        replay = await archive_service.complete_session(
+            self.context, self.session_id, manifest, digest, "archive-invalid",
+        )
+        status = await archive_service.get_status(self.context, self.session_id)
+        self.assertEqual(receipt.manifest_sha256, digest)
+        self.assertEqual(receipt.ingest_status.value, "INGESTED")
+        self.assertEqual(status.validity_status.value, "INVALID")
+        self.assertTrue(replay.idempotent_replay)
+        self.assertEqual(self.repository.events("session.ingested.v1"), ())
+        self.assertEqual(len(self.repository.events("session.raw.archived.v1")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
