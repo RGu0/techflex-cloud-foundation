@@ -17,12 +17,14 @@ not a record that they were executed. RAY-956 only aligns documentation.
 
 ## What runs on the host after the cutover
 
-For the RAY-1039 upgrade (which replaces the never-executed RAY-974 v0.9.4 plan),
-the seed runtime lock pins the published
-[`v0.9.6` server wheel](https://github.com/RGu0/techflex-cloud-foundation/releases/tag/v0.9.6)
-with SHA-256 `3e8f7c0d062c467f1c109805e396bedb204ac7d9e9c92bf8044fe5246fe6f87d`.
-Build the RAY-1039 deployment archive from the reviewed commit containing this lock.
-The `v0.9.6` release tag itself still contains the 0.9.4 runtime lock.
+For the RAY-1153 upgrade, the seed runtime lock pins the published
+[`v0.9.7` server wheel](https://github.com/RGu0/techflex-cloud-foundation/releases/tag/v0.9.7)
+with SHA-256 `995ce0ef188ed87d3a45456746407a56fcdd4ca51966025a4bf59eb379a32d87`.
+Build the RAY-1153 deployment archive from the reviewed commit containing this lock.
+The `v0.9.7` release tag itself still contains the 0.9.6 runtime lock (RAY-1039,
+deployed 2026-12-14 from `dac009b`). 0.9.7 adds no migration: the plan still ends
+with `0023_object_store_failure_problems`. Its only behaviour change is opt-in; see
+[Enabling the non-valid raw archive](#enabling-the-non-valid-raw-archive-ray-1153).
 
 The integration endpoint (`https://39.105.216.113:7443`, Nginx TLS in front of a
 loopback Uvicorn on 8743) runs a **foundation release**, not a FeetForcePlate
@@ -235,6 +237,54 @@ failure:
 Then run the TLS smokes against 7443, at least 60 seconds apart (see the rehearsal
 section). They need the server certificate as `--ca-file`; see the 2026-11-05 section for
 what was used and what that does and does not prove.
+
+## Enabling the non-valid raw archive (RAY-1153)
+
+0.9.7 can archive new FootForcePlate `raw-segment/1` sessions whose local quality is
+`INVALID` or `INCOMPLETE` (RAY-1042; see [server ingestion](server-ingestion.md)). It is
+off unless `seed.env` holds `FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1`; any other
+value, or no line at all, leaves it off. The installer creates `seed.env` only when it is
+absent, so a later install keeps the line. RAY-1153 turns it on in the same window as the
+0.9.7 cutover, after the cutover's readiness checks have passed. The operator runs these
+steps in their own terminal; nobody prints or copies the file's other values.
+
+```bash
+# 1. The key is not there yet (expect 0) and the file ends with a newline (expect \n).
+#    Any other answer: stop and decide with the reviewer before changing the file.
+sudo grep -c '^FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=' /etc/feetforceplate/seed.env
+sudo tail -c1 /etc/feetforceplate/seed.env | od -An -c
+# 2. Append the line; tee -a keeps the file's owner and mode.
+printf 'FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1\n' | sudo tee -a /etc/feetforceplate/seed.env >/dev/null
+sudo bash /opt/feetforceplate/app/deploy/aliyun/seed/check-secrets.sh
+# 3. Restart the seed service so it reads the file again, then check readiness.
+#    Uvicorn needs a moment to bind after the restart, so poll as the installer does.
+sudo systemctl restart feetforceplate-seed.service
+for _ in $(seq 1 90); do curl -fsS http://127.0.0.1:8743/health/ready && break; sleep 2; done
+```
+
+Record as evidence, without values:
+
+- `sudo grep -c '^FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1$' /etc/feetforceplate/seed.env`
+  prints `1`;
+- `check-secrets.sh` still reports the service user as owner and mode `600`;
+- the service started at or after the file's last change, compared in epoch seconds:
+  `sudo stat -c %Y /etc/feetforceplate/seed.env` is less than or equal to
+  `date -d "$(systemctl show -P ActiveEnterTimestamp feetforceplate-seed.service)" +%s`;
+- `/health/ready` is ready on 8743 and on 7443 (for 7443, pass the server certificate
+  with `curl --cacert`, as for the TLS smokes above).
+
+That shows the setting is configured and the service started after it. It does not show
+that a non-valid session is archived: RAY-1042's same-session acceptance on 7443 proves
+that, and RAY-1153 writes no test data.
+
+**Turning it off.** Remove the line (for example `sudo sed -i
+'/^FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=/d' /etc/feetforceplate/seed.env`, which
+keeps owner and mode), run `check-secrets.sh`, restart the seed service and check
+readiness. Turning it off does not remove sessions archived while it was on. An
+installer rollback to 0.9.6 should remove the line as well; 0.9.6 does not read it.
+Whether 0.9.6 serves sessions archived by 0.9.7 correctly has not been tested, so a
+rollback after such writes is treated like any other rollback after forward writes
+(see the database boundary below).
 
 ## Failure recovery (RAY-952 R1)
 
