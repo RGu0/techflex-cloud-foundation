@@ -114,6 +114,37 @@ Before deploying, check that no host drop-in for `feetforceplate-seed.service`
 than `run-seed.sh`: the service start must be what syncs and records the venv,
 or every timer and CLI will refuse to run.
 
+## Live acceptance tenants (RAY-1152)
+
+Live acceptance runs against the deployed public entry point, so it creates its
+own tenant (`Aliyun acceptance <8 hex>`) in the seed database. The script closes
+that tenant before it exits. It uses `PATCH /v1/platform/tenants/{id}`
+`CLOSE` with `reason_code` `live-acceptance-cleanup`. A closed tenant keeps its
+row and can be restored, but no active test tenant accumulates.
+
+- **On success**, the script closes the tenant after the restart, OSS and role
+  checks, and before the backup and evidence copy. The redacted evidence then
+  carries `"tenant_closed": true`. Closing logs in as the Platform owner again,
+  so the run asks for the Platform owner password a second time near the end.
+- **If before-restart fails** after the tenant is created, that Python phase
+  closes the tenant itself while its Platform token is still fresh, then
+  re-raises the original error.
+- **If a later step fails**, the exit trap runs one close from the private
+  state. When that succeeds, the private state is discarded: a closed tenant
+  cannot be resumed, so the next run starts again from before-restart. The
+  script still exits with the original failure.
+- **If the close itself fails**, the script exits nonzero and keeps the private
+  state, and the output names the tenant that is still open. Close it later
+  with:
+
+  ```bash
+  sudo deploy/aliyun/seed/run-live-acceptance.sh --cleanup CA_CERT
+  ```
+
+  `--cleanup` closes only the tenant recorded in the private state. An
+  already-closed tenant counts as success, and with no private state there is
+  nothing to close.
+
 ## Partial installation failures
 
 Ship `install-seed-release.sh` together with its sibling `installer-recovery.sh`;

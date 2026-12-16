@@ -10,7 +10,16 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from scripts.verify_seed_live import AcceptanceState, Api, _after, _verify_d10_identity_access
+import scripts.verify_seed_live as verify_seed_live
+from scripts.verify_seed_live import (
+    AcceptanceState,
+    Api,
+    _after,
+    _before,
+    _cleanup,
+    _close_tenant_with_token,
+    _verify_d10_identity_access,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -320,3 +329,214 @@ def test_seed_probe_expects_suspended_bare_session_denial_without_persistence() 
     assert "expected=201" not in denied
     assert '/v1/sessions/{denied_session.session_id}/status' in denied
     assert "expected=404" in denied
+
+
+# RAY-1152: every acceptance tenant is closed, on success and on failure.
+
+
+class _Response:
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+
+
+class _TenantApi:
+    """Records requests; answers the platform login and tenant CLOSE."""
+
+    def __init__(self, *, close_status: int = 200, fail_close: bool = False) -> None:
+        self.requests: list[tuple[str, str, dict | None]] = []
+        self._close_status = close_status
+        self._fail_close = fail_close
+
+    def request(self, method: str, path: str, **kwargs):
+        self.requests.append((method, path, kwargs.get("json_body")))
+        if path == "/health/ready":
+            return _Response(200), {"status": "ready"}
+        if path == "/v1/platform/login":
+            return _Response(200), {"access_token": "platform-token"}
+        if method == "POST" and path == "/v1/platform/tenants":
+            return _Response(201), {
+                "tenant_id": str(TENANT_ID),
+                "license_id": str(uuid4()),
+                "activation_code": "secret-activation-code",
+            }
+        if method == "PATCH" and path.startswith("/v1/platform/tenants/"):
+            if self._fail_close:
+                raise RuntimeError(f"{method} {path} returned HTTP 503")
+            return _Response(self._close_status), None
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    def closes(self) -> list[tuple[str, dict | None]]:
+        return [
+            (path, body)
+            for method, path, body in self.requests
+            if method == "PATCH" and path.startswith("/v1/platform/tenants/")
+        ]
+
+
+TENANT_ID = uuid4()
+
+
+def _private_state(path: Path) -> AcceptanceState:
+    state = AcceptanceState(
+        tenant_id=TENANT_ID,
+        account_name="acceptance-tenant",
+        account_password="secret-password-value",
+        hardware_id="usb-serial-0123456789abcdef0123",
+        hardware_asset_id=uuid4(),
+        installation_id=uuid4(),
+        session_id=uuid4(),
+        platform_login="seed-owner",
+        activation_code="secret-activation-code",
+        access_token="secret-access-token",
+        refresh_token="secret-refresh-token",
+    )
+    state.write_private(path)
+    return state
+
+
+@pytest.fixture
+def platform_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def supplied(login_name: str, **kwargs) -> str:
+        return "platform-password"
+
+    monkeypatch.setattr(verify_seed_live, "_platform_password", supplied)
+
+
+@pytest.mark.parametrize(("status", "outcome"), [(200, "closed"), (409, "already_closed")])
+def test_tenant_close_sends_cleanup_reason_and_accepts_already_closed(
+    status: int, outcome: str
+) -> None:
+    api = _TenantApi(close_status=status)
+
+    assert _close_tenant_with_token(api, TENANT_ID, "platform-token") == outcome
+    assert api.closes() == [
+        (
+            f"/v1/platform/tenants/{TENANT_ID}",
+            {"action": "CLOSE", "reason_code": "live-acceptance-cleanup"},
+        )
+    ]
+
+
+def test_cleanup_closes_state_tenant_and_marks_evidence(
+    tmp_path: Path, platform_password: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_path = tmp_path / "private-state.json"
+    evidence_path = tmp_path / "evidence.json"
+    _private_state(state_path)
+    evidence_path.write_text(json.dumps({"tenant_closed": False}))
+    api = _TenantApi()
+
+    assert _cleanup(api, state_path, evidence_path) == "closed"
+
+    assert api.requests[0][1] == "/v1/platform/login"
+    assert len(api.closes()) == 1
+    assert json.loads(evidence_path.read_text())["tenant_closed"] is True
+    output = capsys.readouterr().out
+    assert f"tenant_close=closed tenant_id={TENANT_ID}" in output
+    assert "secret" not in output
+
+
+def test_cleanup_of_an_already_closed_tenant_succeeds(
+    tmp_path: Path, platform_password: None
+) -> None:
+    state_path = tmp_path / "private-state.json"
+    _private_state(state_path)
+
+    assert _cleanup(_TenantApi(close_status=409), state_path, tmp_path / "absent.json") == (
+        "already_closed"
+    )
+    assert not (tmp_path / "absent.json").exists()
+
+
+def test_cleanup_failure_names_the_tenant_left_open(
+    tmp_path: Path, platform_password: None
+) -> None:
+    state_path = tmp_path / "private-state.json"
+    evidence_path = tmp_path / "evidence.json"
+    _private_state(state_path)
+    evidence_path.write_text(json.dumps({"tenant_closed": False}))
+
+    with pytest.raises(RuntimeError, match=str(TENANT_ID)):
+        _cleanup(_TenantApi(fail_close=True), state_path, evidence_path)
+    assert json.loads(evidence_path.read_text())["tenant_closed"] is False
+
+
+def test_before_failure_closes_the_tenant_and_keeps_the_original_error(
+    tmp_path: Path, platform_password: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args, **kwargs) -> None:
+        raise ValueError("lifecycle step failed")
+
+    monkeypatch.setattr(verify_seed_live, "_exercise_tenant", fail)
+    api = _TenantApi()
+
+    with pytest.raises(ValueError, match="lifecycle step failed"):
+        _before(api, tmp_path / "state.json", tmp_path / "evidence.json", "seed-owner")
+    assert api.closes() == [
+        (
+            f"/v1/platform/tenants/{TENANT_ID}",
+            {"action": "CLOSE", "reason_code": "live-acceptance-cleanup"},
+        )
+    ]
+
+
+def test_before_failure_with_failed_close_reports_the_open_tenant(
+    tmp_path: Path, platform_password: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args, **kwargs) -> None:
+        raise ValueError("lifecycle step failed")
+
+    monkeypatch.setattr(verify_seed_live, "_exercise_tenant", fail)
+
+    with pytest.raises(RuntimeError, match=f"tenant {TENANT_ID} was not closed") as raised:
+        _before(
+            _TenantApi(fail_close=True),
+            tmp_path / "state.json",
+            tmp_path / "evidence.json",
+            "seed-owner",
+        )
+    assert "--cleanup" in str(raised.value)
+
+
+@requires_bash
+@pytest.mark.parametrize(
+    ("tenant_close", "state_kept", "hint"),
+    [("closed", False, "tenant=closed"), ("failed", True, "--cleanup CA_CERT")],
+)
+def test_failed_run_discards_state_only_after_its_tenant_is_closed(
+    tmp_path: Path, tenant_close: str, state_kept: bool, hint: str
+) -> None:
+    script = ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"
+    state = tmp_path / "private-state.json"
+    restart_marker = tmp_path / "restart-complete"
+    state.write_text("private")
+    restart_marker.write_text("")
+
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; acceptance_cleanup 1 "$2" "$3" "" "$4"',
+            "bash",
+            str(script),
+            str(state),
+            str(restart_marker),
+            tenant_close,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert state.exists() is state_kept
+    assert restart_marker.exists() is state_kept
+    assert hint in result.stderr
+
+
+def test_successful_run_closes_its_tenant_before_backup_and_evidence() -> None:
+    source = (ROOT / "deploy/aliyun/seed/run-live-acceptance.sh").read_text()
+    main = source[source.index('phase="$(acceptance_phase'):]
+    close = main.index("run_seed_python cleanup")
+    assert close < main.index("systemctl start feetforceplate-backup.service")
+    assert close < main.index('"$evidence_file" "$redacted_output"')

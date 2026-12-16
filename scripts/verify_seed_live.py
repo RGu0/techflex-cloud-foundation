@@ -287,6 +287,50 @@ def _before(
         },
     )
     assert isinstance(provisioned, dict)
+    tenant_id = UUID(str(provisioned["tenant_id"]))
+    try:
+        _exercise_tenant(
+            api,
+            state_path,
+            evidence_path,
+            platform_login,
+            ready=ready,
+            platform_token=platform_token,
+            unique=unique,
+            account_name=account_name,
+            account_password=account_password,
+            hardware_id=hardware_id,
+            provisioned=provisioned,
+            before_complete=before_complete,
+        )
+    except BaseException:
+        # RAY-1152: a failed run must not leave its tenant ACTIVE in the seed
+        # database; the platform token is still fresh here, so close it now.
+        try:
+            _close_tenant_with_token(api, tenant_id, platform_token)
+        except Exception as close_failure:
+            raise RuntimeError(
+                f"acceptance failed and tenant {tenant_id} was not closed; "
+                "run run-live-acceptance.sh --cleanup CA_CERT"
+            ) from close_failure
+        raise
+
+
+def _exercise_tenant(
+    api: Api,
+    state_path: Path,
+    evidence_path: Path,
+    platform_login: str,
+    *,
+    ready: object,
+    platform_token: str,
+    unique: str,
+    account_name: str,
+    account_password: str,
+    hardware_id: str,
+    provisioned: dict,
+    before_complete: Callable[[UUID], None] | None,
+) -> None:
     first_installation = uuid4()
     _, activated = api.request(
         "POST",
@@ -605,10 +649,68 @@ def _before(
         "invalid_login_safe": True,
         "platform_token_rejected_by_tenant_api": True,
         "d10_identity_probe": d10_outcomes,
+        "tenant_closed": False,
         "restart_persistence_verified": False,
         "postgres_role_parity_verified": False,
     }
     evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
+
+
+TENANT_CLOSE_REASON = "live-acceptance-cleanup"
+
+
+def _close_tenant_with_token(api: Api, tenant_id: UUID, platform_token: str) -> str:
+    """Close one acceptance tenant; an already closed tenant is not an error."""
+
+    response, _ = api.request(
+        "PATCH",
+        f"/v1/platform/tenants/{tenant_id}",
+        # RAY-1152: CLOSE answers 409 only when the tenant is no longer ACTIVE or
+        # SUSPENDED, so a repeated cleanup finds it already CLOSED.
+        expected=(200, 409),
+        token=platform_token,
+        json_body={"action": "CLOSE", "reason_code": TENANT_CLOSE_REASON},
+    )
+    return "closed" if response.status_code == 200 else "already_closed"
+
+
+def _cleanup(
+    api: Api,
+    state_path: Path,
+    evidence_path: Path,
+    *,
+    settings: SeedSettings | None = None,
+    platform_password: str | None = None,
+) -> str:
+    """Close the tenant recorded in the private state (RAY-1152)."""
+
+    state = AcceptanceState.read_private(state_path)
+    try:
+        password = asyncio.run(
+            _platform_password(
+                state.platform_login,
+                settings=settings,
+                supplied_password=platform_password,
+            )
+        )
+        _, platform = api.request(
+            "POST",
+            "/v1/platform/login",
+            expected=200,
+            json_body={"login_name": state.platform_login, "password": password},
+        )
+        assert isinstance(platform, dict)
+        outcome = _close_tenant_with_token(
+            api, state.tenant_id, str(platform["access_token"])
+        )
+    except Exception as failure:
+        raise RuntimeError(f"tenant {state.tenant_id} was not closed") from failure
+    if evidence_path.exists():
+        evidence = json.loads(evidence_path.read_text())
+        evidence["tenant_closed"] = True
+        evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
+    print(f"tenant_close={outcome} tenant_id={state.tenant_id}")
+    return outcome
 
 
 def _after(api: Api, state_path: Path, evidence_path: Path) -> None:
@@ -651,7 +753,7 @@ def _after(api: Api, state_path: Path, evidence_path: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--phase", choices=("before-restart", "after-restart"), required=True)
+    parser.add_argument("--phase", choices=("before-restart", "after-restart", "cleanup"), required=True)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--ca-file", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
@@ -662,8 +764,10 @@ def main() -> None:
     try:
         if args.phase == "before-restart":
             _before(api, args.state, args.evidence, args.platform_login)
-        else:
+        elif args.phase == "after-restart":
             _after(api, args.state, args.evidence)
+        else:
+            _cleanup(api, args.state, args.evidence)
     finally:
         api.close()
 
