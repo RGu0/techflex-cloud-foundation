@@ -250,14 +250,16 @@ steps in their own terminal; nobody prints or copies the file's other values.
 
 ```bash
 # 1. The key is not there yet (expect 0) and the file ends with a newline (expect \n).
+#    Any other answer: stop and decide with the reviewer before changing the file.
 sudo grep -c '^FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=' /etc/feetforceplate/seed.env
 sudo tail -c1 /etc/feetforceplate/seed.env | od -An -c
 # 2. Append the line; tee -a keeps the file's owner and mode.
 printf 'FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1\n' | sudo tee -a /etc/feetforceplate/seed.env >/dev/null
 sudo bash /opt/feetforceplate/app/deploy/aliyun/seed/check-secrets.sh
 # 3. Restart the seed service so it reads the file again, then check readiness.
+#    Uvicorn needs a moment to bind after the restart, so poll as the installer does.
 sudo systemctl restart feetforceplate-seed.service
-curl -fsS http://127.0.0.1:8743/health/ready
+for _ in $(seq 1 90); do curl -fsS http://127.0.0.1:8743/health/ready && break; sleep 2; done
 ```
 
 Record as evidence, without values:
@@ -265,9 +267,11 @@ Record as evidence, without values:
 - `sudo grep -c '^FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1$' /etc/feetforceplate/seed.env`
   prints `1`;
 - `check-secrets.sh` still reports the service user as owner and mode `600`;
-- `sudo stat -c '%y' /etc/feetforceplate/seed.env` is earlier than
-  `systemctl show feetforceplate-seed.service -p ActiveEnterTimestamp`;
-- `/health/ready` on 8743 and 7443 is ready.
+- the service started at or after the file's last change, compared in epoch seconds:
+  `sudo stat -c %Y /etc/feetforceplate/seed.env` is less than or equal to
+  `date -d "$(systemctl show -P ActiveEnterTimestamp feetforceplate-seed.service)" +%s`;
+- `/health/ready` is ready on 8743 and on 7443 (for 7443, pass the server certificate
+  with `curl --cacert`, as for the TLS smokes above).
 
 That shows the setting is configured and the service started after it. It does not show
 that a non-valid session is archived: RAY-1042's same-session acceptance on 7443 proves
