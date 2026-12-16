@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import secrets
+import sys
 import time
 from uuid import UUID, uuid4
 
@@ -262,14 +263,7 @@ def _before(
             supplied_password=platform_password,
         )
     )
-    _, platform = api.request(
-        "POST",
-        "/v1/platform/login",
-        expected=200,
-        json_body={"login_name": platform_login, "password": resolved_platform_password},
-    )
-    assert isinstance(platform, dict)
-    platform_token = str(platform["access_token"])
+    platform_token = _platform_token(api, platform_login, resolved_platform_password)
     unique = uuid4().hex
     account_name = f"accept-{unique[:12]}"
     hardware_id = f"usb-serial-{unique[:20]}"
@@ -288,6 +282,10 @@ def _before(
     )
     assert isinstance(provisioned, dict)
     tenant_id = UUID(str(provisioned["tenant_id"]))
+    # RAY-1152: record the tenant before anything else can fail, so a close
+    # that fails below can still be retried with --cleanup.
+    pending_path = _pending_tenant_path(state_path)
+    _write_pending_tenant(pending_path, tenant_id, platform_login)
     try:
         _exercise_tenant(
             api,
@@ -304,16 +302,26 @@ def _before(
             before_complete=before_complete,
         )
     except BaseException:
-        # RAY-1152: a failed run must not leave its tenant ACTIVE in the seed
-        # database; the platform token is still fresh here, so close it now.
+        # A failed run must not leave its tenant ACTIVE. Log in again (the first
+        # token may have expired during rate-limit waits) and close it now.
         try:
-            _close_tenant_with_token(api, tenant_id, platform_token)
+            fresh_token = _platform_token(api, platform_login, resolved_platform_password)
+            _close_tenant_with_token(api, tenant_id, fresh_token)
         except Exception as close_failure:
-            raise RuntimeError(
-                f"acceptance failed and tenant {tenant_id} was not closed; "
-                "run run-live-acceptance.sh --cleanup CA_CERT"
-            ) from close_failure
+            print(
+                f"tenant_close=failed tenant_id={tenant_id} "
+                f"error={type(close_failure).__name__}; "
+                "close it with: run-live-acceptance.sh --cleanup CA_CERT",
+                file=sys.stderr,
+            )
+        else:
+            # Closed: nothing is left to resume or to close again on exit.
+            state_path.unlink(missing_ok=True)
+            pending_path.unlink(missing_ok=True)
+            print(f"tenant_close=closed tenant_id={tenant_id}", file=sys.stderr)
         raise
+    # The full private state now carries the tenant.
+    pending_path.unlink(missing_ok=True)
 
 
 def _exercise_tenant(
@@ -659,14 +667,48 @@ def _exercise_tenant(
 TENANT_CLOSE_REASON = "live-acceptance-cleanup"
 
 
+def _platform_token(api: Api, login_name: str, password: str) -> str:
+    _, platform = api.request(
+        "POST",
+        "/v1/platform/login",
+        expected=200,
+        json_body={"login_name": login_name, "password": password},
+    )
+    assert isinstance(platform, dict)
+    return str(platform["access_token"])
+
+
+def _pending_tenant_path(state_path: Path) -> Path:
+    return state_path.with_name("pending-tenant.json")
+
+
+def _write_pending_tenant(path: Path, tenant_id: UUID, platform_login: str) -> None:
+    path.write_text(
+        json.dumps({"tenant_id": str(tenant_id), "platform_login": platform_login}),
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+
+
+def _tenant_to_close(state_path: Path) -> tuple[UUID, str]:
+    """The tenant this run created: from the full state, else the pending record."""
+
+    if state_path.exists():
+        state = AcceptanceState.read_private(state_path)
+        return state.tenant_id, state.platform_login
+    value = json.loads(_pending_tenant_path(state_path).read_text(encoding="utf-8"))
+    return UUID(value["tenant_id"]), str(value["platform_login"])
+
+
 def _close_tenant_with_token(api: Api, tenant_id: UUID, platform_token: str) -> str:
     """Close one acceptance tenant; an already closed tenant is not an error."""
 
     response, _ = api.request(
         "PATCH",
         f"/v1/platform/tenants/{tenant_id}",
-        # RAY-1152: CLOSE answers 409 only when the tenant is no longer ACTIVE or
-        # SUSPENDED, so a repeated cleanup finds it already CLOSED.
+        # RAY-1152: CLOSE answers 409 when the tenant is no longer ACTIVE or
+        # SUSPENDED (or changed concurrently; nothing else touches an acceptance
+        # tenant), so a repeated cleanup finds it already CLOSED.
         expected=(200, 409),
         token=platform_token,
         json_body={"action": "CLOSE", "reason_code": TENANT_CLOSE_REASON},
@@ -682,34 +724,36 @@ def _cleanup(
     settings: SeedSettings | None = None,
     platform_password: str | None = None,
 ) -> str:
-    """Close the tenant recorded in the private state (RAY-1152)."""
+    """Close the tenant this run created (RAY-1152)."""
 
-    state = AcceptanceState.read_private(state_path)
+    tenant_id, platform_login = _tenant_to_close(state_path)
     try:
         password = asyncio.run(
             _platform_password(
-                state.platform_login,
+                platform_login,
                 settings=settings,
                 supplied_password=platform_password,
             )
         )
-        _, platform = api.request(
-            "POST",
-            "/v1/platform/login",
-            expected=200,
-            json_body={"login_name": state.platform_login, "password": password},
-        )
-        assert isinstance(platform, dict)
         outcome = _close_tenant_with_token(
-            api, state.tenant_id, str(platform["access_token"])
+            api, tenant_id, _platform_token(api, platform_login, password)
         )
     except Exception as failure:
-        raise RuntimeError(f"tenant {state.tenant_id} was not closed") from failure
+        raise RuntimeError(f"tenant {tenant_id} was not closed") from failure
+    _pending_tenant_path(state_path).unlink(missing_ok=True)
+    print(f"tenant_close={outcome} tenant_id={tenant_id}")
     if evidence_path.exists():
-        evidence = json.loads(evidence_path.read_text())
-        evidence["tenant_closed"] = True
-        evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
-    print(f"tenant_close={outcome} tenant_id={state.tenant_id}")
+        # The tenant is closed whatever happens here; a broken evidence file
+        # must not make the close look failed.
+        try:
+            evidence = json.loads(evidence_path.read_text())
+            evidence["tenant_closed"] = True
+            evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
+        except (OSError, ValueError) as failure:
+            print(
+                f"evidence_update=failed error={type(failure).__name__}",
+                file=sys.stderr,
+            )
     return outcome
 
 

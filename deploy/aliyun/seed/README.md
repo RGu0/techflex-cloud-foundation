@@ -126,24 +126,29 @@ row and can be restored, but no active test tenant accumulates.
   checks, and before the backup and evidence copy. The redacted evidence then
   carries `"tenant_closed": true`. Closing logs in as the Platform owner again,
   so the run asks for the Platform owner password a second time near the end.
+- **Right after the tenant is created**, before-restart writes a root-only
+  `pending-tenant.json` record (tenant id and Platform login, no secrets) next
+  to the private state. The record is removed once the full private state
+  takes over, or once the tenant is closed.
 - **If before-restart fails** after the tenant is created, that Python phase
-  closes the tenant itself while its Platform token is still fresh, then
-  re-raises the original error.
-- **If a later step fails**, the exit trap runs one close from the private
-  state. When that succeeds, the private state is discarded: a closed tenant
-  cannot be resumed, so the next run starts again from before-restart. The
-  script still exits with the original failure.
-- **If the close itself fails**, the script exits nonzero and keeps the private
-  state, and the output names the tenant that is still open. Close it later
-  with:
+  logs in again with the password it already holds, closes the tenant, and
+  re-raises the original error. Logging in again matters because rate-limit
+  waits can outlast the 15-minute Platform token.
+- **If a later step fails**, the exit trap runs one close, using the private
+  state or the pending record. When that succeeds, the private state is
+  discarded: a closed tenant cannot be resumed, so the next run starts again
+  from before-restart. The script still exits with the original failure.
+- **If the close itself fails**, the script exits nonzero, keeps the private
+  state or the pending record, and the output names the tenant that is still
+  open. Close it later with:
 
   ```bash
   sudo deploy/aliyun/seed/run-live-acceptance.sh --cleanup CA_CERT
   ```
 
-  `--cleanup` closes only the tenant recorded in the private state. An
-  already-closed tenant counts as success, and with no private state there is
-  nothing to close.
+  `--cleanup` closes only the tenant in the private state or the pending
+  record. An already-closed tenant (HTTP 409) counts as success. With neither
+  file present, there is nothing to close.
 
 ## Partial installation failures
 

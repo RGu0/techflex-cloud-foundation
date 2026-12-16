@@ -464,38 +464,151 @@ def test_cleanup_failure_names_the_tenant_left_open(
 def test_before_failure_closes_the_tenant_and_keeps_the_original_error(
     tmp_path: Path, platform_password: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    state_path = tmp_path / "private-state.json"
+
     def fail(*args, **kwargs) -> None:
+        assert (tmp_path / "pending-tenant.json").exists()
         raise ValueError("lifecycle step failed")
 
     monkeypatch.setattr(verify_seed_live, "_exercise_tenant", fail)
     api = _TenantApi()
 
     with pytest.raises(ValueError, match="lifecycle step failed"):
-        _before(api, tmp_path / "state.json", tmp_path / "evidence.json", "seed-owner")
+        _before(api, state_path, tmp_path / "evidence.json", "seed-owner")
     assert api.closes() == [
         (
             f"/v1/platform/tenants/{TENANT_ID}",
             {"action": "CLOSE", "reason_code": "live-acceptance-cleanup"},
         )
     ]
+    # The close logs in again rather than reuse a possibly expired token.
+    logins = [path for _, path, _ in api.requests if path == "/v1/platform/login"]
+    assert len(logins) == 2
+    # Closed: nothing is left for the exit trap to close again.
+    assert not (tmp_path / "pending-tenant.json").exists()
+    assert not state_path.exists()
 
 
-def test_before_failure_with_failed_close_reports_the_open_tenant(
-    tmp_path: Path, platform_password: None, monkeypatch: pytest.MonkeyPatch
+def test_before_failure_with_failed_close_leaves_a_record_cleanup_can_use(
+    tmp_path: Path,
+    platform_password: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    state_path = tmp_path / "private-state.json"
+
     def fail(*args, **kwargs) -> None:
         raise ValueError("lifecycle step failed")
 
     monkeypatch.setattr(verify_seed_live, "_exercise_tenant", fail)
 
-    with pytest.raises(RuntimeError, match=f"tenant {TENANT_ID} was not closed") as raised:
+    with pytest.raises(ValueError, match="lifecycle step failed"):
         _before(
             _TenantApi(fail_close=True),
-            tmp_path / "state.json",
+            state_path,
             tmp_path / "evidence.json",
             "seed-owner",
         )
-    assert "--cleanup" in str(raised.value)
+    error = capsys.readouterr().err
+    assert f"tenant_close=failed tenant_id={TENANT_ID}" in error
+    assert "--cleanup" in error
+    assert "platform-password" not in error
+    assert not state_path.exists()
+
+    # --cleanup then finds the tenant from the pending record and closes it.
+    api = _TenantApi()
+    assert _cleanup(api, state_path, tmp_path / "evidence.json") == "closed"
+    assert len(api.closes()) == 1
+    assert not (tmp_path / "pending-tenant.json").exists()
+
+
+def test_successful_before_hands_the_tenant_to_the_private_state(
+    tmp_path: Path, platform_password: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_path = tmp_path / "private-state.json"
+
+    def succeed(*args, **kwargs) -> None:
+        _private_state(state_path)
+
+    monkeypatch.setattr(verify_seed_live, "_exercise_tenant", succeed)
+    api = _TenantApi()
+
+    _before(api, state_path, tmp_path / "evidence.json", "seed-owner")
+
+    assert api.closes() == []
+    assert state_path.exists()
+    assert not (tmp_path / "pending-tenant.json").exists()
+
+
+def test_cleanup_reports_closed_even_if_evidence_is_unreadable(
+    tmp_path: Path, platform_password: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_path = tmp_path / "private-state.json"
+    evidence_path = tmp_path / "evidence.json"
+    _private_state(state_path)
+    evidence_path.write_text("{not json")
+
+    assert _cleanup(_TenantApi(), state_path, evidence_path) == "closed"
+    captured = capsys.readouterr()
+    assert f"tenant_close=closed tenant_id={TENANT_ID}" in captured.out
+    assert "evidence_update=failed" in captured.err
+
+
+@requires_bash
+@pytest.mark.parametrize(
+    ("exit_status", "before", "files", "command", "after", "ran"),
+    [
+        (1, "not-attempted", ("state",), "true", "closed", True),
+        (1, "not-attempted", ("pending",), "true", "closed", True),
+        (1, "not-attempted", ("state",), "false", "failed", True),
+        (1, "not-attempted", (), "true", "not-attempted", False),
+        (1, "failed", ("state",), "true", "failed", False),
+        (1, "closed", ("state",), "true", "closed", False),
+        (0, "not-attempted", ("state",), "true", "not-attempted", False),
+    ],
+)
+def test_exit_trap_closes_once_and_only_after_a_failure(
+    tmp_path: Path,
+    exit_status: int,
+    before: str,
+    files: tuple[str, ...],
+    command: str,
+    after: str,
+    ran: bool,
+) -> None:
+    script = ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"
+    state = tmp_path / "private-state.json"
+    pending = tmp_path / "pending-tenant.json"
+    marker = tmp_path / "close-ran"
+    if "state" in files:
+        state.write_text("private")
+    if "pending" in files:
+        pending.write_text("{}")
+
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; tenant_close="$2"; marker="$6"; outcome="$7"\n'
+            'close() { touch "$marker"; "$outcome"; }\n'
+            'acceptance_close_on_exit "$3" "$4" "$5" close\n'
+            'echo "$tenant_close"',
+            "bash",
+            str(script),
+            before,
+            str(exit_status),
+            str(state),
+            str(pending),
+            str(marker),
+            command,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.stdout.strip() == after
+    assert marker.exists() is ran
 
 
 @requires_bash
@@ -509,19 +622,22 @@ def test_failed_run_discards_state_only_after_its_tenant_is_closed(
     script = ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"
     state = tmp_path / "private-state.json"
     restart_marker = tmp_path / "restart-complete"
+    pending = tmp_path / "pending-tenant.json"
     state.write_text("private")
     restart_marker.write_text("")
+    pending.write_text("{}")
 
     result = subprocess.run(
         [
             "bash",
             "-c",
-            'source "$1"; acceptance_cleanup 1 "$2" "$3" "" "$4"',
+            'source "$1"; acceptance_cleanup 1 "$2" "$3" "" "$4" "$5"',
             "bash",
             str(script),
             str(state),
             str(restart_marker),
             tenant_close,
+            str(pending),
         ],
         check=False,
         capture_output=True,
@@ -531,6 +647,7 @@ def test_failed_run_discards_state_only_after_its_tenant_is_closed(
     assert result.returncode == 0, result.stderr
     assert state.exists() is state_kept
     assert restart_marker.exists() is state_kept
+    assert pending.exists() is state_kept
     assert hint in result.stderr
 
 

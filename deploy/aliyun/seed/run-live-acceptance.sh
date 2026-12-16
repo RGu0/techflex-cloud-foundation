@@ -8,20 +8,39 @@ acceptance_cleanup() {
     local restart_path="$3"
     local private_venv="${4:-}"
     local tenant_close="${5:-not-attempted}"
+    local pending_path="${6:-}"
     # RAY-1029: the private acceptance venv never outlives the run, pass or fail.
     if [[ -n "$private_venv" ]]; then
         rm -rf -- "$private_venv"
     fi
     if [[ "$exit_status" -eq 0 ]]; then
-        rm -f -- "$state_path" "$restart_path"
+        rm -f -- "$state_path" "$restart_path" ${pending_path:+"$pending_path"}
     elif [[ "$tenant_close" == "closed" ]]; then
         # RAY-1152: the failed run's tenant is CLOSED, so it cannot be resumed;
         # the next run starts from before-restart with a new tenant.
-        rm -f -- "$state_path" "$restart_path"
+        rm -f -- "$state_path" "$restart_path" ${pending_path:+"$pending_path"}
         echo "acceptance_state=discarded tenant=closed secrets=not-printed" >&2
-    elif [[ -f "$state_path" ]]; then
+    elif [[ -f "$state_path" || ( -n "$pending_path" && -f "$pending_path" ) ]]; then
         echo "acceptance_state=preserved tenant=not-closed secrets=not-printed" >&2
         echo "close it with: run-live-acceptance.sh --cleanup CA_CERT" >&2
+    fi
+}
+
+# RAY-1152: on a failed exit, close this run's tenant once, unless a close was
+# already attempted. A tenant is known from the private state or, before that
+# exists, from the pending-tenant record. Sets the global tenant_close.
+acceptance_close_on_exit() {
+    local exit_status="$1"
+    local state_path="$2"
+    local pending_path="$3"
+    shift 3
+    if [[ "$exit_status" -ne 0 && "$tenant_close" == "not-attempted" ]] \
+        && [[ -f "$state_path" || -f "$pending_path" ]]; then
+        if "$@"; then
+            tenant_close="closed"
+        else
+            tenant_close="failed"
+        fi
     fi
 }
 
@@ -76,6 +95,7 @@ service_user="feetforceplate"
 app_root="/opt/feetforceplate/app"
 acceptance_root="/var/lib/feetforceplate/acceptance"
 state_file="$acceptance_root/private-state.json"
+pending_file="$acceptance_root/pending-tenant.json"
 restart_marker="$acceptance_root/restart-complete"
 evidence_file="$acceptance_root/aliyun-seed-summary.json"
 junit_file="$acceptance_root/postgres-role-parity.xml"
@@ -94,14 +114,10 @@ rm -rf -- "$acceptance_venv"
 tenant_close="not-attempted"
 cleanup() {
     local exit_status="$?"
-    if [[ "$exit_status" -ne 0 && "$tenant_close" == "not-attempted" && -f "$state_file" ]]; then
-        if run_seed_python cleanup; then
-            tenant_close="closed"
-        else
-            tenant_close="failed"
-        fi
-    fi
-    acceptance_cleanup "$exit_status" "$state_file" "$restart_marker" "$acceptance_venv" "$tenant_close"
+    acceptance_close_on_exit "$exit_status" "$state_file" "$pending_file" \
+        run_seed_python cleanup
+    acceptance_cleanup "$exit_status" "$state_file" "$restart_marker" \
+        "$acceptance_venv" "$tenant_close" "$pending_file"
 }
 trap cleanup EXIT
 
@@ -127,14 +143,14 @@ run_seed_python() {
 }
 
 if [[ "$cleanup_only" -eq 1 ]]; then
-    if [[ ! -f "$state_file" ]]; then
+    if [[ ! -f "$state_file" && ! -f "$pending_file" ]]; then
         echo "no acceptance state: nothing to close" >&2
         exit 0
     fi
     tenant_close="failed"
     run_seed_python cleanup
     tenant_close="closed"
-    rm -f -- "$state_file" "$restart_marker"
+    rm -f -- "$state_file" "$restart_marker" "$pending_file"
     echo "acceptance_state=discarded tenant=closed secrets=not-printed"
     exit 0
 fi
