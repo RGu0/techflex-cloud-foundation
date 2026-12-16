@@ -22,8 +22,10 @@ at least one minor release before a later major removal.
   with the same-session receipt and `INGESTED` state, under eligibility policy
   `ffp-raw-archive-eligibility/1`. Such a completion publishes
   `session.raw.archived.v1` instead of `session.ingested.v1`, so it triggers no
-  analysis or report; no migration is involved. Without the setting, non-valid
-  manifests are refused as before (RAY-1042).
+  analysis or report; no migration is involved. With the setting on, an
+  archive-only manifest whose session schema is not `raw-segment/1` is refused
+  as unsupported. Without the setting, non-valid manifests are refused as
+  before (RAY-1042).
 
 ### Changed
 

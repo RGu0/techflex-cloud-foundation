@@ -21,7 +21,8 @@ date, using the America/Los_Angeles date as earlier headings do.
   server wheel, and the cutover runbook is updated. No package code changes.
 - **RAY-1042 `pending-raw-ffp-ingestion` (PR #132), R6.** Server changes in
   `server/ingestion_service.py`, `server/postgres.py`, `server/repository.py` and
-  `server/seed.py`:
+  `server/seed.py`, a raw-archive section in `docs/contracts/README.md`, and
+  tests:
   - A new seed setting `allow_nonvalid_force_plate_archive`, read from
     `FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1`, off by default.
   - When on, a `raw-segment/1` manifest whose local quality outcome is `INVALID`
