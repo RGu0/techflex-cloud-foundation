@@ -44,6 +44,14 @@ acceptance_close_on_exit() {
     fi
 }
 
+# RAY-1152: a pending-tenant record without private state means an earlier
+# run left a tenant it could not close. A new run would overwrite the record.
+acceptance_pending_blocks_run() {
+    local state_path="$1"
+    local pending_path="$2"
+    [[ -f "$pending_path" && ! -f "$state_path" ]]
+}
+
 acceptance_phase() {
     local state_path="$1"
     local restart_path="$2"
@@ -153,6 +161,13 @@ if [[ "$cleanup_only" -eq 1 ]]; then
     rm -f -- "$state_file" "$restart_marker" "$pending_file"
     echo "acceptance_state=discarded tenant=closed secrets=not-printed"
     exit 0
+fi
+
+if acceptance_pending_blocks_run "$state_file" "$pending_file"; then
+    echo "an earlier acceptance tenant is still open" >&2
+    # Not closed by this run: the exit trap leaves it to --cleanup.
+    tenant_close="failed"
+    exit 2
 fi
 
 phase="$(acceptance_phase "$state_file" "$restart_marker")"

@@ -657,3 +657,59 @@ def test_successful_run_closes_its_tenant_before_backup_and_evidence() -> None:
     close = main.index("run_seed_python cleanup")
     assert close < main.index("systemctl start feetforceplate-backup.service")
     assert close < main.index('"$evidence_file" "$redacted_output"')
+
+
+def test_before_refuses_to_overwrite_an_open_pending_tenant(
+    tmp_path: Path, platform_password: None
+) -> None:
+    pending = tmp_path / "pending-tenant.json"
+    pending.write_text(json.dumps({"tenant_id": str(TENANT_ID), "platform_login": "seed-owner"}))
+    api = _TenantApi()
+
+    with pytest.raises(RuntimeError, match="--cleanup"):
+        _before(api, tmp_path / "private-state.json", tmp_path / "evidence.json", "seed-owner")
+    assert api.requests == []
+    assert json.loads(pending.read_text())["tenant_id"] == str(TENANT_ID)
+
+
+def test_cleanup_with_unreadable_state_says_to_close_manually(
+    tmp_path: Path, platform_password: None
+) -> None:
+    (tmp_path / "pending-tenant.json").write_text("{not json")
+
+    with pytest.raises(RuntimeError, match="close the 'Aliyun acceptance' tenant manually"):
+        _cleanup(_TenantApi(), tmp_path / "private-state.json", tmp_path / "evidence.json")
+
+
+@requires_bash
+@pytest.mark.parametrize(
+    ("files", "blocked"),
+    [((), False), (("pending",), True), (("state", "pending"), False), (("state",), False)],
+)
+def test_normal_run_is_blocked_only_by_a_pending_tenant_without_state(
+    tmp_path: Path, files: tuple[str, ...], blocked: bool
+) -> None:
+    script = ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"
+    state = tmp_path / "private-state.json"
+    pending = tmp_path / "pending-tenant.json"
+    if "state" in files:
+        state.write_text("private")
+    if "pending" in files:
+        pending.write_text("{}")
+
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; acceptance_pending_blocks_run "$2" "$3"',
+            "bash",
+            str(script),
+            str(state),
+            str(pending),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert (result.returncode == 0) is blocked

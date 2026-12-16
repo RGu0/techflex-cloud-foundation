@@ -255,6 +255,13 @@ def _before(
     platform_password: str | None = None,
     before_complete: Callable[[UUID], None] | None = None,
 ) -> None:
+    if _pending_tenant_path(state_path).exists():
+        # RAY-1152: an earlier run left a tenant it could not close; a new run
+        # would overwrite that record and lose the tenant.
+        raise RuntimeError(
+            "an earlier acceptance tenant is still open; "
+            "run run-live-acceptance.sh --cleanup CA_CERT first"
+        )
     _, ready = api.request("GET", "/health/ready", expected=200)
     resolved_platform_password = asyncio.run(
         _platform_password(
@@ -726,7 +733,13 @@ def _cleanup(
 ) -> str:
     """Close the tenant this run created (RAY-1152)."""
 
-    tenant_id, platform_login = _tenant_to_close(state_path)
+    try:
+        tenant_id, platform_login = _tenant_to_close(state_path)
+    except (OSError, ValueError, KeyError) as failure:
+        raise RuntimeError(
+            "acceptance state is unreadable; find and close the "
+            "'Aliyun acceptance' tenant manually"
+        ) from failure
     try:
         password = asyncio.run(
             _platform_password(

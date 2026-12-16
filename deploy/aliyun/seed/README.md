@@ -126,10 +126,13 @@ row and can be restored, but no active test tenant accumulates.
   checks, and before the backup and evidence copy. The redacted evidence then
   carries `"tenant_closed": true`. Closing logs in as the Platform owner again,
   so the run asks for the Platform owner password a second time near the end.
-- **Right after the tenant is created**, before-restart writes a root-only
-  `pending-tenant.json` record (tenant id and Platform login, no secrets) next
-  to the private state. The record is removed once the full private state
-  takes over, or once the tenant is closed.
+- **Right after the tenant is created**, before-restart writes a
+  `pending-tenant.json` record next to the private state. It holds the tenant id
+  and Platform login, no secrets, and only the service user can read it. The
+  record is removed once the full private state takes over, or once the tenant
+  is closed. While a record exists without private state, a normal run refuses
+  to start (exit 2) until `--cleanup` has closed that tenant, so the record is
+  never overwritten.
 - **If before-restart fails** after the tenant is created, that Python phase
   logs in again with the password it already holds, closes the tenant, and
   re-raises the original error. Logging in again matters because rate-limit
