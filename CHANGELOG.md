@@ -11,13 +11,35 @@ at least one minor release before a later major removal.
 
 ## Unreleased
 
+## 0.9.7 - pending release (2026-12-15)
+
+### Added
+
+- Opt-in raw archive for non-valid force-plate captures: with
+  `FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1` (seed setting
+  `allow_nonvalid_force_plate_archive`, off by default), a `raw-segment/1`
+  manifest whose local quality outcome is `INVALID` or `INCOMPLETE` is stored
+  with the same-session receipt and `INGESTED` state, under eligibility policy
+  `ffp-raw-archive-eligibility/1`. Such a completion publishes
+  `session.raw.archived.v1` instead of `session.ingested.v1`, so it triggers no
+  analysis or report; no migration is involved. Without the setting, non-valid
+  manifests are refused as before (RAY-1042).
+
 ### Changed
 
 - Pin the seed deployment runtime to the published Foundation 0.9.6 server
   wheel, which includes migrations `0022_tenant_status_gate` and
   `0023_object_store_failure_problems` (RAY-1039).
 
-## 0.9.6 - pending release (2026-11-26)
+### Breaking
+
+- None.
+
+### Fixed
+
+- None.
+
+## 0.9.6 - 2026-11-26
 
 ### Added
 
