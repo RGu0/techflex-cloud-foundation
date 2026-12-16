@@ -7,15 +7,49 @@ acceptance_cleanup() {
     local state_path="$2"
     local restart_path="$3"
     local private_venv="${4:-}"
+    local tenant_close="${5:-not-attempted}"
+    local pending_path="${6:-}"
     # RAY-1029: the private acceptance venv never outlives the run, pass or fail.
     if [[ -n "$private_venv" ]]; then
         rm -rf -- "$private_venv"
     fi
     if [[ "$exit_status" -eq 0 ]]; then
-        rm -f -- "$state_path" "$restart_path"
-    elif [[ -f "$state_path" ]]; then
-        echo "acceptance_state=preserved_for_resume secrets=not-printed" >&2
+        rm -f -- "$state_path" "$restart_path" ${pending_path:+"$pending_path"}
+    elif [[ "$tenant_close" == "closed" ]]; then
+        # RAY-1152: the failed run's tenant is CLOSED, so it cannot be resumed;
+        # the next run starts from before-restart with a new tenant.
+        rm -f -- "$state_path" "$restart_path" ${pending_path:+"$pending_path"}
+        echo "acceptance_state=discarded tenant=closed secrets=not-printed" >&2
+    elif [[ -f "$state_path" || ( -n "$pending_path" && -f "$pending_path" ) ]]; then
+        echo "acceptance_state=preserved tenant=not-closed secrets=not-printed" >&2
+        echo "close it with: run-live-acceptance.sh --cleanup CA_CERT" >&2
     fi
+}
+
+# RAY-1152: on a failed exit, close this run's tenant once, unless a close was
+# already attempted. A tenant is known from the private state or, before that
+# exists, from the pending-tenant record. Sets the global tenant_close.
+acceptance_close_on_exit() {
+    local exit_status="$1"
+    local state_path="$2"
+    local pending_path="$3"
+    shift 3
+    if [[ "$exit_status" -ne 0 && "$tenant_close" == "not-attempted" ]] \
+        && [[ -f "$state_path" || -f "$pending_path" ]]; then
+        if "$@"; then
+            tenant_close="closed"
+        else
+            tenant_close="failed"
+        fi
+    fi
+}
+
+# RAY-1152: a pending-tenant record without private state means an earlier
+# run left a tenant it could not close. A new run would overwrite the record.
+acceptance_pending_blocks_run() {
+    local state_path="$1"
+    local pending_path="$2"
+    [[ -f "$pending_path" && ! -f "$state_path" ]]
 }
 
 acceptance_phase() {
@@ -45,8 +79,19 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
     echo "run-live-acceptance.sh must run as root" >&2
     exit 2
 fi
+cleanup_only=0
+if [[ "${1:-}" == "--cleanup" ]]; then
+    cleanup_only=1
+    shift
+    if [[ "$#" -ne 1 || ! -f "$1" ]]; then
+        echo "usage: run-live-acceptance.sh --cleanup CA_CERT" >&2
+        exit 2
+    fi
+    set -- "$1" /dev/null
+fi
 if [[ "$#" -ne 2 || ! -f "$1" ]]; then
     echo "usage: run-live-acceptance.sh CA_CERT REDACTED_OUTPUT" >&2
+    echo "       run-live-acceptance.sh --cleanup CA_CERT" >&2
     exit 2
 fi
 
@@ -58,6 +103,7 @@ service_user="feetforceplate"
 app_root="/opt/feetforceplate/app"
 acceptance_root="/var/lib/feetforceplate/acceptance"
 state_file="$acceptance_root/private-state.json"
+pending_file="$acceptance_root/pending-tenant.json"
 restart_marker="$acceptance_root/restart-complete"
 evidence_file="$acceptance_root/aliyun-seed-summary.json"
 junit_file="$acceptance_root/postgres-role-parity.xml"
@@ -70,8 +116,16 @@ acceptance_venv="$acceptance_root/venv"
 
 install -d -o "$service_user" -g "$service_user" -m 0700 "$acceptance_root"
 rm -rf -- "$acceptance_venv"
+# RAY-1152: every tenant this script creates is CLOSED before it exits. A
+# failure inside before-restart is closed by the Python phase itself; any
+# later failure is closed here, once, from the private state.
+tenant_close="not-attempted"
 cleanup() {
-    acceptance_cleanup "$?" "$state_file" "$restart_marker" "$acceptance_venv"
+    local exit_status="$?"
+    acceptance_close_on_exit "$exit_status" "$state_file" "$pending_file" \
+        run_seed_python cleanup
+    acceptance_cleanup "$exit_status" "$state_file" "$restart_marker" \
+        "$acceptance_venv" "$tenant_close" "$pending_file"
 }
 trap cleanup EXIT
 
@@ -95,6 +149,26 @@ run_seed_python() {
             --evidence "$4"
     ' bash "$phase" "$ca_cert" "$state_file" "$evidence_file"
 }
+
+if [[ "$cleanup_only" -eq 1 ]]; then
+    if [[ ! -f "$state_file" && ! -f "$pending_file" ]]; then
+        echo "no acceptance state: nothing to close" >&2
+        exit 0
+    fi
+    tenant_close="failed"
+    run_seed_python cleanup
+    tenant_close="closed"
+    rm -f -- "$state_file" "$restart_marker" "$pending_file"
+    echo "acceptance_state=discarded tenant=closed secrets=not-printed"
+    exit 0
+fi
+
+if acceptance_pending_blocks_run "$state_file" "$pending_file"; then
+    echo "an earlier acceptance tenant is still open" >&2
+    # Not closed by this run: the exit trap leaves it to --cleanup.
+    tenant_close="failed"
+    exit 2
+fi
 
 phase="$(acceptance_phase "$state_file" "$restart_marker")"
 if [[ "$phase" == "before-restart" ]]; then
@@ -174,6 +248,10 @@ path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 PY
 ' bash "$app_root/deploy/aliyun/seed/venv-python.sh" "$evidence_file"
 
+tenant_close="failed"
+run_seed_python cleanup
+tenant_close="closed"
+
 systemctl start feetforceplate-backup.service
 install -D -o "${SUDO_USER:-root}" -g "${SUDO_USER:-root}" -m 0644 \
     "$evidence_file" "$redacted_output"
@@ -181,7 +259,7 @@ install -D -o "${SUDO_USER:-root}" -g "${SUDO_USER:-root}" -m 0644 \
     "$junit_file" "$public_junit_file"
 install -D -o "${SUDO_USER:-root}" -g "${SUDO_USER:-root}" -m 0644 \
     "$oss_evidence_file" "$public_oss_file"
-printf 'live_acceptance=passed evidence=%s postgres_junit=%s oss_evidence=%s secrets=not-printed\n' \
+printf 'live_acceptance=passed tenant=closed evidence=%s postgres_junit=%s oss_evidence=%s secrets=not-printed\n' \
     "$redacted_output" "$public_junit_file" "$public_oss_file"
 }
 
