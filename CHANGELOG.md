@@ -11,6 +11,12 @@ at least one minor release before a later major removal.
 
 ## Unreleased
 
+### Changed
+
+- Pin the seed deployment runtime to the published Foundation 0.9.7 server
+  wheel, and document turning the non-valid raw archive setting on and off
+  for the integration host (RAY-1153).
+
 ## 0.9.7 - pending release (2026-12-15)
 
 ### Added

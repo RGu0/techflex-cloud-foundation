@@ -10,7 +10,11 @@ onboarding evidence, and the applicable compliance review.
 
 - `/opt/feetforceplate/releases/<commit-sha>`: immutable application release;
 - `/opt/feetforceplate/app`: symlink to the current release;
-- `/etc/feetforceplate/seed.env`: service-user-owned mode `0600` secrets;
+- `/etc/feetforceplate/seed.env`: service-user-owned mode `0600` secrets and
+  settings; the installer creates it only when absent. Since 0.9.7 it may hold
+  `FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE=1` (RAY-1042, off by default); the
+  [cutover runbook](../../../docs/guides/seed-cutover-runbook.md#enabling-the-non-valid-raw-archive-ray-1153)
+  has the steps to turn it on and off;
 - `/etc/feetforceplate/tls`: Nginx-readable certificate and private key;
 - `/var/lib/feetforceplate/objects`: service-user-owned mode `0700` objects;
 - `/var/lib/feetforceplate/backups`: service-user-owned mode `0700` backups.
