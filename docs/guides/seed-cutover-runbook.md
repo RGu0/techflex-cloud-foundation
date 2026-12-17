@@ -140,8 +140,8 @@ database.
 
 They do write to the production PostgreSQL cluster (RAY-1158), because the
 rehearsal database lives in the same cluster. `rehearse-2-restore-migrate.sh`
-(step 3 below) applies `postgresql-role-grants.sql`, and what that file does is
-cluster-wide:
+(step 3 below) applies `postgresql-role-grants.sql`, and part of what that file
+does is cluster-wide:
 
 - `ALTER SYSTEM SET listen_addresses = '127.0.0.1,::1'` rewrites
   `/var/lib/pgsql/data/postgresql.auto.conf`;
@@ -150,8 +150,11 @@ cluster-wide:
   `GRANT ffp_*_app` memberships. It also runs `CREATE ROLE` if a role is
   missing.
 
-Every value is the one the installer already sets, so no effective setting,
-password or membership changes. Two things do change on disk:
+The rehearsal applies the rehearsed release's copy of that file. While it
+matches the installed release's copy, as it has since RAY-830, every value is
+the one the installer already set, so no effective setting, password or
+membership changes. If a release changes the file, the rehearsal applies the
+new values to production early. Two things do change on disk:
 - `pg_authid` gets a new SCRAM salt for each password;
 - the bytes of `postgresql.auto.conf` can change (its line order, for example),
   so its digest after a rehearsal can differ from an earlier baseline.
