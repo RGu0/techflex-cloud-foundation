@@ -113,8 +113,9 @@ Confirm, and record in the evidence directory:
   the live settings:
 
   ```bash
+  sudo sha256sum /var/lib/pgsql/data/postgresql.auto.conf
   sudo grep -v '^#' /var/lib/pgsql/data/postgresql.auto.conf
-  sudo -u postgres psql -Atc "SELECT name, setting, pending_restart FROM pg_settings WHERE name IN ('listen_addresses', 'password_encryption') ORDER BY name"
+  cd / && sudo runuser -u postgres -- psql -Atc "SELECT name, setting, pending_restart FROM pg_settings WHERE name IN ('listen_addresses', 'password_encryption') ORDER BY name"
   ```
 
   The change is expected when both of these hold:
@@ -123,9 +124,9 @@ Confirm, and record in the evidence directory:
     `listen_addresses = '127.0.0.1,::1'` (set by the role step);
   - `pg_settings` shows `listen_addresses|127.0.0.1,::1|f` and
     `password_encryption|scram-sha-256|f`, that is, the same values and no
-    pending restart.
+    pending restart (as of the last reload; the rehearsal reloads in step 5).
 
-  Record the new digest as the baseline. Any other setting in the file, any
+  Record the new `sha256sum` digest as the baseline. Any other setting in the file, any
   other value, or `pending_restart = t` is a real change: stop and decide with
   the reviewer before the cutover.
 
@@ -133,18 +134,30 @@ Confirm, and record in the evidence directory:
 
 The scripts live in `deploy/aliyun/seed/rehearsal/`. All run as root on the host and
 write a scratch directory (`/var/lib/feetforceplate/.rehearsal`), a rehearsal
-database and, in step 3, tagged `pg_hba` lines and two rehearsal processes. They
-never bind 7443 or 8743 and never write to the `feetforceplate_seed` database.
+database and, in `rehearse-3-up.sh` (step 5), tagged `pg_hba` lines and two rehearsal
+processes. They never bind 7443 or 8743 and never write to the `feetforceplate_seed`
+database.
 
-One write reaches the production PostgreSQL cluster (RAY-1158). The rehearsal
-database lives in the same cluster. `rehearse-2-restore-migrate.sh` (step 3 below) applies
-`postgresql-role-grants.sql`, which runs `ALTER SYSTEM SET listen_addresses =
-'127.0.0.1,::1'`. `ALTER SYSTEM` is cluster-wide, so PostgreSQL rewrites
-`/var/lib/pgsql/data/postgresql.auto.conf`. The value is the one the installer
-already sets, so no setting changes. The file's bytes can change, however (its
-line order, for example), so its digest after a rehearsal can differ from an
-earlier baseline. On 2026-12-01 it went from `dcaa44b7…` to `e3924a1e…`
-(RAY-1039 W1). The pre-cutover check under
+They do write to the production PostgreSQL cluster (RAY-1158), because the
+rehearsal database lives in the same cluster. `rehearse-2-restore-migrate.sh`
+(step 3 below) applies `postgresql-role-grants.sql`, and what that file does is
+cluster-wide:
+
+- `ALTER SYSTEM SET listen_addresses = '127.0.0.1,::1'` rewrites
+  `/var/lib/pgsql/data/postgresql.auto.conf`;
+- it re-applies the shared login roles `ffp_seed_*`: `ALTER ROLE … PASSWORD`
+  with the passwords from `seed.env`, the per-role timeouts, and the
+  `GRANT ffp_*_app` memberships. It also runs `CREATE ROLE` if a role is
+  missing.
+
+Every value is the one the installer already sets, so no effective setting,
+password or membership changes. Two things do change on disk:
+- `pg_authid` gets a new SCRAM salt for each password;
+- the bytes of `postgresql.auto.conf` can change (its line order, for example),
+  so its digest after a rehearsal can differ from an earlier baseline.
+
+On 2026-12-01 the digest went from `dcaa44b7…` to `e3924a1e…` (RAY-1039 W1).
+The pre-cutover check under
 [Facts to establish first](#facts-to-establish-first-user-runs-read-only-commands)
 says how to tell this expected change from a real one.
 
