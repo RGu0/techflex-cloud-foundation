@@ -107,13 +107,46 @@ Confirm, and record in the evidence directory:
   already have been warmed when this proof fails; warm the cache from a host with package-index access first.
 - that the `postgres` OS user can run the migration environment (the installer
   also checks this before any change).
+- that a `postgresql.auto.conf` digest differing from the last baseline is
+  the expected rewrite (RAY-1158). After a rehearsal it usually differs (see
+  the rehearsal section), and that alone is not a finding. Read the file and
+  the live settings:
+
+  ```bash
+  sudo grep -v '^#' /var/lib/pgsql/data/postgresql.auto.conf
+  sudo -u postgres psql -Atc "SELECT name, setting, pending_restart FROM pg_settings WHERE name IN ('listen_addresses', 'password_encryption') ORDER BY name"
+  ```
+
+  The change is expected when both of these hold:
+  - the file holds exactly two settings, in any order:
+    `password_encryption = 'scram-sha-256'` (set by the installer) and
+    `listen_addresses = '127.0.0.1,::1'` (set by the role step);
+  - `pg_settings` shows `listen_addresses|127.0.0.1,::1|f` and
+    `password_encryption|scram-sha-256|f`, that is, the same values and no
+    pending restart.
+
+  Record the new digest as the baseline. Any other setting in the file, any
+  other value, or `pending_restart = t` is a real change: stop and decide with
+  the reviewer before the cutover.
 
 ## Rehearsal on the host (release-cutover)
 
 The scripts live in `deploy/aliyun/seed/rehearsal/`. All run as root on the host and
-write only a scratch directory (`/var/lib/feetforceplate/.rehearsal`), a rehearsal
+write a scratch directory (`/var/lib/feetforceplate/.rehearsal`), a rehearsal
 database and, in step 3, tagged `pg_hba` lines and two rehearsal processes. They
-never bind 7443 or 8743 and never touch `feetforceplate_seed`.
+never bind 7443 or 8743 and never write to the `feetforceplate_seed` database.
+
+One write reaches the production PostgreSQL cluster (RAY-1158). The rehearsal
+database lives in the same cluster. `rehearse-2-restore-migrate.sh` (step 3 below) applies
+`postgresql-role-grants.sql`, which runs `ALTER SYSTEM SET listen_addresses =
+'127.0.0.1,::1'`. `ALTER SYSTEM` is cluster-wide, so PostgreSQL rewrites
+`/var/lib/pgsql/data/postgresql.auto.conf`. The value is the one the installer
+already sets, so no setting changes. The file's bytes can change, however (its
+line order, for example), so its digest after a rehearsal can differ from an
+earlier baseline. On 2026-12-01 it went from `dcaa44b7…` to `e3924a1e…`
+(RAY-1039 W1). The pre-cutover check under
+[Facts to establish first](#facts-to-establish-first-user-runs-read-only-commands)
+says how to tell this expected change from a real one.
 
 1. `run-restore-drill.sh` (the installed release's copy) with the age identity placed
    under `shared/incoming/` proves the newest backup restores. It drops its copy on
