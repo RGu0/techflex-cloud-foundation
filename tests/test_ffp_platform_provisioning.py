@@ -29,7 +29,10 @@ from techflex_cloud_foundation.server.access_control.platform_service import (
     PlatformProvisioningService,
     TenantStateConflict,
 )
-from techflex_cloud_foundation.server.access_control.repository import InMemoryAccessRepository
+from techflex_cloud_foundation.server.access_control.repository import (
+    AccessRepositoryConflict,
+    InMemoryAccessRepository,
+)
 
 NOW = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
 
@@ -286,5 +289,39 @@ def test_tenant_close_and_restore_reject_a_transition_that_does_not_apply() -> N
         with pytest.raises(TenantStateConflict):
             await service.control_tenant(operator, issued.tenant_id, close)
         assert (await repository.tenant(issued.tenant_id)).status == "CLOSED"
+
+    asyncio.run(exercise())
+
+
+def test_tenant_close_conflict_messages_match_the_live_acceptance_cleanup() -> None:
+    """RAY-1159: run-live-acceptance confirms a 409 from these exact texts."""
+
+    from scripts.verify_seed_live import (
+        TENANT_ALREADY_CLOSED_MESSAGE,
+        TENANT_CONCURRENT_CHANGE_MESSAGE,
+    )
+
+    class _RacingRepository(InMemoryAccessRepository):
+        async def set_tenant_status(self, **kwargs):
+            raise AccessRepositoryConflict("tenant status changed concurrently")
+
+    async def exercise() -> None:
+        close = TenantControlRequest(action=TenantControlAction.CLOSE)
+        operator = _context(PlatformRole.OPERATIONS)
+
+        repository = InMemoryAccessRepository()
+        service = _service(repository)
+        issued = await service.provision_tenant(operator, _request())
+        await service.control_tenant(operator, issued.tenant_id, close)
+        with pytest.raises(TenantStateConflict) as closed:
+            await service.control_tenant(operator, issued.tenant_id, close)
+        assert closed.value.message == TENANT_ALREADY_CLOSED_MESSAGE
+
+        racing = _RacingRepository()
+        racing_service = _service(racing)
+        raced = await racing_service.provision_tenant(operator, _request())
+        with pytest.raises(TenantStateConflict) as concurrent:
+            await racing_service.control_tenant(operator, raced.tenant_id, close)
+        assert concurrent.value.message == TENANT_CONCURRENT_CHANGE_MESSAGE
 
     asyncio.run(exercise())

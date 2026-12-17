@@ -255,12 +255,13 @@ def _before(
     platform_password: str | None = None,
     before_complete: Callable[[UUID], None] | None = None,
 ) -> None:
-    if _pending_tenant_path(state_path).exists():
+    pending_path = _pending_tenant_path(state_path)
+    if pending_path.exists():
         # RAY-1152: an earlier run left a tenant it could not close; a new run
-        # would overwrite that record and lose the tenant.
+        # would overwrite that record and lose the tenant. RAY-1159: name it.
         raise RuntimeError(
-            "an earlier acceptance tenant is still open; "
-            "run run-live-acceptance.sh --cleanup CA_CERT first"
+            f"an earlier acceptance tenant (tenant_id={_pending_tenant_label(pending_path)}) "
+            "is still open; close it with: run-live-acceptance.sh --cleanup CA_CERT"
         )
     _, ready = api.request("GET", "/health/ready", expected=200)
     resolved_platform_password = asyncio.run(
@@ -291,7 +292,6 @@ def _before(
     tenant_id = UUID(str(provisioned["tenant_id"]))
     # RAY-1152: record the tenant before anything else can fail, so a close
     # that fails below can still be retried with --cleanup.
-    pending_path = _pending_tenant_path(state_path)
     _write_pending_tenant(pending_path, tenant_id, platform_login)
     try:
         _exercise_tenant(
@@ -697,30 +697,84 @@ def _write_pending_tenant(path: Path, tenant_id: UUID, platform_login: str) -> N
     path.chmod(0o600)
 
 
+# RAY-1159: everything a malformed private record can raise while it is read
+# (bad JSON, a missing field, a field of the wrong type, an unreadable file).
+_UNREADABLE_RECORD = (OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
+def _read_pending_tenant(path: Path) -> tuple[UUID, str]:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    tenant_id, platform_login = value["tenant_id"], value["platform_login"]
+    if not isinstance(tenant_id, str) or not isinstance(platform_login, str):
+        raise TypeError("pending tenant record fields must be strings")
+    return UUID(tenant_id), platform_login
+
+
+def _pending_tenant_label(path: Path) -> str:
+    """The pending tenant's id for a message, or ``unreadable``."""
+
+    try:
+        return str(_read_pending_tenant(path)[0])
+    except _UNREADABLE_RECORD:
+        return "unreadable"
+
+
 def _tenant_to_close(state_path: Path) -> tuple[UUID, str]:
     """The tenant this run created: from the full state, else the pending record."""
 
+    pending_path = _pending_tenant_path(state_path)
     if state_path.exists():
-        state = AcceptanceState.read_private(state_path)
-        return state.tenant_id, state.platform_login
-    value = json.loads(_pending_tenant_path(state_path).read_text(encoding="utf-8"))
-    return UUID(value["tenant_id"]), str(value["platform_login"])
+        try:
+            state = AcceptanceState.read_private(state_path)
+            if not isinstance(state.platform_login, str):
+                raise TypeError("platform_login must be a string")
+            return state.tenant_id, state.platform_login
+        except _UNREADABLE_RECORD:
+            # RAY-1159: the pending record still names the tenant if the state
+            # was written but the record not yet removed.
+            if not pending_path.exists():
+                raise
+            print("acceptance_state=unreadable using=pending-tenant", file=sys.stderr)
+    return _read_pending_tenant(pending_path)
+
+
+# RAY-1159: the platform's 409 messages for a tenant CLOSE (platform_service
+# control_tenant). The tenant status is one of ACTIVE, SUSPENDED or CLOSED, so
+# "not active or suspended" means CLOSED. A concurrent change is retried once.
+# tests/test_ffp_platform_provisioning.py pins both texts to the service.
+TENANT_ALREADY_CLOSED_MESSAGE = "only an active or suspended tenant can be closed"
+TENANT_CONCURRENT_CHANGE_MESSAGE = "tenant status changed concurrently"
+
+
+def _conflict_message(payload: object) -> str | None:
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            return error["message"]
+    return None
 
 
 def _close_tenant_with_token(api: Api, tenant_id: UUID, platform_token: str) -> str:
-    """Close one acceptance tenant; an already closed tenant is not an error."""
+    """Close one acceptance tenant; a tenant the platform reports CLOSED is not an error."""
 
-    response, _ = api.request(
-        "PATCH",
-        f"/v1/platform/tenants/{tenant_id}",
-        # RAY-1152: CLOSE answers 409 when the tenant is no longer ACTIVE or
-        # SUSPENDED (or changed concurrently; nothing else touches an acceptance
-        # tenant), so a repeated cleanup finds it already CLOSED.
-        expected=(200, 409),
-        token=platform_token,
-        json_body={"action": "CLOSE", "reason_code": TENANT_CLOSE_REASON},
+    for attempt in range(2):
+        response, payload = api.request(
+            "PATCH",
+            f"/v1/platform/tenants/{tenant_id}",
+            expected=(200, 409),
+            token=platform_token,
+            json_body={"action": "CLOSE", "reason_code": TENANT_CLOSE_REASON},
+        )
+        if response.status_code == 200:
+            return "closed"
+        message = _conflict_message(payload)
+        if message == TENANT_ALREADY_CLOSED_MESSAGE:
+            return "already_closed"
+        if message != TENANT_CONCURRENT_CHANGE_MESSAGE or attempt == 1:
+            break
+    raise RuntimeError(
+        f"tenant {tenant_id} CLOSE returned HTTP 409 without confirming it is closed"
     )
-    return "closed" if response.status_code == 200 else "already_closed"
 
 
 def _cleanup(
@@ -735,7 +789,7 @@ def _cleanup(
 
     try:
         tenant_id, platform_login = _tenant_to_close(state_path)
-    except (OSError, ValueError, KeyError) as failure:
+    except _UNREADABLE_RECORD as failure:
         raise RuntimeError(
             "acceptance state is unreadable; find and close the "
             "'Aliyun acceptance' tenant manually"

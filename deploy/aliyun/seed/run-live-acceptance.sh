@@ -52,6 +52,27 @@ acceptance_pending_blocks_run() {
     [[ -f "$pending_path" && ! -f "$state_path" ]]
 }
 
+# RAY-1159: the tenant id in a pending-tenant record, for messages only.
+acceptance_pending_tenant_id() {
+    local pending_path="$1"
+    local tenant_id=""
+    if [[ -r "$pending_path" ]]; then
+        tenant_id="$(sed -n 's/.*"tenant_id": *"\([0-9a-fA-F-]\{36\}\)".*/\1/p' "$pending_path" | head -n 1)"
+    fi
+    printf '%s\n' "${tenant_id:-unreadable}"
+}
+
+# RAY-1159: one acceptance run or --cleanup at a time. Holds an exclusive,
+# non-blocking flock on file descriptor 9 until the script exits.
+acceptance_lock() {
+    local lock_path="$1"
+    exec 9>>"$lock_path"
+    if ! flock -n 9; then
+        echo "another run-live-acceptance.sh is running (lock $lock_path); try again when it has finished" >&2
+        return 1
+    fi
+}
+
 acceptance_phase() {
     local state_path="$1"
     local restart_path="$2"
@@ -115,6 +136,9 @@ env_file="/etc/feetforceplate/seed.env"
 acceptance_venv="$acceptance_root/venv"
 
 install -d -o "$service_user" -g "$service_user" -m 0700 "$acceptance_root"
+# RAY-1159: lock before the exit trap exists and before touching the venv, so a
+# refused second run neither removes the running one's venv nor closes its tenant.
+acceptance_lock "$acceptance_root/.run.lock" || exit 2
 rm -rf -- "$acceptance_venv"
 # RAY-1152: every tenant this script creates is CLOSED before it exits. A
 # failure inside before-restart is closed by the Python phase itself; any
@@ -164,7 +188,8 @@ if [[ "$cleanup_only" -eq 1 ]]; then
 fi
 
 if acceptance_pending_blocks_run "$state_file" "$pending_file"; then
-    echo "an earlier acceptance tenant is still open" >&2
+    echo "an earlier acceptance tenant (tenant_id=$(acceptance_pending_tenant_id "$pending_file")) is still open" >&2
+    # The exit trap prints the --cleanup command.
     # Not closed by this run: the exit trap leaves it to --cleanup.
     tenant_close="failed"
     exit 2
