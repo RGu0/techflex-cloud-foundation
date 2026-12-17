@@ -948,3 +948,62 @@ def test_run_lock_refuses_a_second_holder(tmp_path: Path) -> None:
 
     assert result.stdout.strip() == "second=refused"
     assert "another run-live-acceptance.sh is running" in result.stderr
+
+
+@requires_bash
+def test_run_lock_without_flock_says_so(tmp_path: Path) -> None:
+    empty_path = tmp_path / "bin"
+    empty_path.mkdir()
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; PATH="$3"; acceptance_lock "$2"',
+            "bash",
+            str(ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"),
+            str(tmp_path / ".run.lock"),
+            str(empty_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert "flock (util-linux) is not installed" in result.stderr
+    assert "another run-live-acceptance.sh is running" not in result.stderr
+
+
+@requires_bash
+@pytest.mark.skipif(shutil.which("flock") is None, reason="flock (util-linux) is not installed")
+def test_run_lock_refuses_a_symbolic_link(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere"
+    lock = tmp_path / ".run.lock"
+    lock.symlink_to(target)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; acceptance_lock "$2"',
+            "bash",
+            str(ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"),
+            str(lock),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert "is a symbolic link" in result.stderr
+    assert not target.exists()
+
+
+def test_service_user_commands_do_not_inherit_the_run_lock() -> None:
+    source = (ROOT / "deploy/aliyun/seed/run-live-acceptance.sh").read_text()
+    main = source[source.index("main() {"):]
+    runuser_calls = main.count("runuser -u")
+    # Each runuser call ends at a line starting with "' bash" (its argv).
+    closers = [line for line in main.splitlines() if line.lstrip().startswith("' bash")]
+    assert len(closers) == runuser_calls
+    assert all(line.rstrip().endswith("9>&-") for line in closers)

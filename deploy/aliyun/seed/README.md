@@ -162,9 +162,11 @@ row and can be restored, but no active test tenant accumulates.
   record are kept for `--cleanup`.
 - **One run at a time** (RAY-1159). A normal run and `--cleanup` both take an
   exclusive `flock` on `/var/lib/feetforceplate/acceptance/.run.lock` before
-  touching anything. A second invocation exits 2 with "another
-  run-live-acceptance.sh is running" and leaves the running one's venv, state
-  and tenant alone.
+  they touch the venv, the state or a tenant. A second invocation exits 2 with
+  "another run-live-acceptance.sh is running" and leaves the running one's
+  venv, state and tenant alone. The lock needs `flock` (util-linux), is never
+  taken through a symbolic link, and is not passed to the commands that run as
+  the service user.
 
 ## Partial installation failures
 
