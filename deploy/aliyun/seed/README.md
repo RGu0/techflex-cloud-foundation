@@ -132,7 +132,7 @@ row and can be restored, but no active test tenant accumulates.
   record is removed once the full private state takes over, or once the tenant
   is closed. While a record exists without private state, a normal run refuses
   to start (exit 2) until `--cleanup` has closed that tenant, so the record is
-  never overwritten.
+  never overwritten. The refusal names the open tenant's id (RAY-1159).
 - **If before-restart fails** after the tenant is created, that Python phase
   logs in again with the password it already holds, closes the tenant, and
   re-raises the original error. Logging in again matters because rate-limit
@@ -150,8 +150,23 @@ row and can be restored, but no active test tenant accumulates.
   ```
 
   `--cleanup` closes only the tenant in the private state or the pending
-  record. An already-closed tenant (HTTP 409) counts as success. With neither
-  file present, there is nothing to close.
+  record. If the private state is unreadable but the pending record is not,
+  it uses the pending record; if neither can be read, it says to close the
+  `Aliyun acceptance` tenant manually. With neither file present, there is
+  nothing to close.
+- **A 409 counts as closed only when the Platform says so** (RAY-1159). The
+  Platform exposes no tenant status, so the script reads the 409 message:
+  `only an active or suspended tenant can be closed` means the tenant is
+  already CLOSED and counts as success; `tenant status changed concurrently`
+  is retried once; anything else is a failed close, and the state and pending
+  record are kept for `--cleanup`.
+- **One run at a time** (RAY-1159). A normal run and `--cleanup` both take an
+  exclusive `flock` on `/var/lib/feetforceplate/acceptance/.run.lock` before
+  they touch the venv, the state or a tenant. A second invocation exits 2 with
+  "another run-live-acceptance.sh is running" and leaves the running one's
+  venv, state and tenant alone. The lock needs `flock` (util-linux), is never
+  taken through a symbolic link, and is not passed to the commands that run as
+  the service user.
 
 ## Partial installation failures
 

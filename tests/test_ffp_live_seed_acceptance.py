@@ -342,10 +342,18 @@ class _Response:
 class _TenantApi:
     """Records requests; answers the platform login and tenant CLOSE."""
 
-    def __init__(self, *, close_status: int = 200, fail_close: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        close_status: int = 200,
+        fail_close: bool = False,
+        close_answers: list[tuple[int, object | None]] | None = None,
+    ) -> None:
         self.requests: list[tuple[str, str, dict | None]] = []
-        self._close_status = close_status
         self._fail_close = fail_close
+        # RAY-1159: a 409 carries the platform's error message.
+        default = (409, _conflict(ALREADY_CLOSED)) if close_status == 409 else (200, None)
+        self._close_answers = list(close_answers or [default])
 
     def request(self, method: str, path: str, **kwargs):
         self.requests.append((method, path, kwargs.get("json_body")))
@@ -362,7 +370,12 @@ class _TenantApi:
         if method == "PATCH" and path.startswith("/v1/platform/tenants/"):
             if self._fail_close:
                 raise RuntimeError(f"{method} {path} returned HTTP 503")
-            return _Response(self._close_status), None
+            status, payload = (
+                self._close_answers.pop(0)
+                if len(self._close_answers) > 1
+                else self._close_answers[0]
+            )
+            return _Response(status), payload
         raise AssertionError(f"unexpected request {method} {path}")
 
     def closes(self) -> list[tuple[str, dict | None]]:
@@ -374,6 +387,12 @@ class _TenantApi:
 
 
 TENANT_ID = uuid4()
+ALREADY_CLOSED = "only an active or suspended tenant can be closed"
+CONCURRENT = "tenant status changed concurrently"
+
+
+def _conflict(message: str) -> dict:
+    return {"error": {"code": "E-PLT-409-TENANT-STATE", "message": message}, "meta": {}}
 
 
 def _private_state(path: Path) -> AcceptanceState:
@@ -713,3 +732,278 @@ def test_normal_run_is_blocked_only_by_a_pending_tenant_without_state(
     )
 
     assert (result.returncode == 0) is blocked
+
+
+# RAY-1159 -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answers", "outcome", "attempts"),
+    [
+        ([(409, _conflict(ALREADY_CLOSED))], "already_closed", 1),
+        ([(409, _conflict(CONCURRENT)), (200, None)], "closed", 2),
+        ([(409, _conflict(CONCURRENT)), (409, _conflict(ALREADY_CLOSED))], "already_closed", 2),
+    ],
+)
+def test_tenant_close_confirms_a_409_from_its_message(
+    answers: list[tuple[int, object | None]], outcome: str, attempts: int
+) -> None:
+    api = _TenantApi(close_answers=answers)
+
+    assert _close_tenant_with_token(api, TENANT_ID, "platform-token") == outcome
+    assert len(api.closes()) == attempts
+
+
+@pytest.mark.parametrize(
+    ("answers", "attempts"),
+    [
+        ([(409, _conflict(CONCURRENT)), (409, _conflict(CONCURRENT))], 2),
+        ([(409, _conflict("some other conflict"))], 1),
+        ([(409, None)], 1),
+        ([(409, {"error": "not an object"})], 1),
+    ],
+)
+def test_tenant_close_treats_an_unconfirmed_409_as_not_closed(
+    answers: list[tuple[int, object | None]], attempts: int
+) -> None:
+    api = _TenantApi(close_answers=answers)
+
+    with pytest.raises(RuntimeError, match=f"tenant {TENANT_ID} CLOSE returned HTTP 409"):
+        _close_tenant_with_token(api, TENANT_ID, "platform-token")
+    assert len(api.closes()) == attempts
+
+
+def test_cleanup_keeps_the_records_when_a_409_does_not_confirm_the_close(
+    tmp_path: Path, platform_password: None
+) -> None:
+    state_path = tmp_path / "private-state.json"
+    pending = tmp_path / "pending-tenant.json"
+    _private_state(state_path)
+    pending.write_text(json.dumps({"tenant_id": str(TENANT_ID), "platform_login": "seed-owner"}))
+    api = _TenantApi(close_answers=[(409, _conflict("some other conflict"))])
+
+    with pytest.raises(RuntimeError, match=f"tenant {TENANT_ID} was not closed"):
+        _cleanup(api, state_path, tmp_path / "evidence.json")
+    assert state_path.exists()
+    assert pending.exists()
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"tenant_id": 7},
+        [],
+        "just a string",
+        {"unexpected": "field"},
+    ],
+)
+def test_cleanup_with_a_wrongly_typed_state_says_to_close_manually(
+    tmp_path: Path, platform_password: None, state: object
+) -> None:
+    state_path = tmp_path / "private-state.json"
+    state_path.write_text(json.dumps(state))
+    api = _TenantApi()
+
+    with pytest.raises(RuntimeError, match="close the 'Aliyun acceptance' tenant manually"):
+        _cleanup(api, state_path, tmp_path / "evidence.json")
+    assert api.requests == []
+
+
+def test_cleanup_with_a_wrongly_typed_platform_login_says_to_close_manually(
+    tmp_path: Path, platform_password: None
+) -> None:
+    state_path = tmp_path / "private-state.json"
+    _private_state(state_path)
+    value = json.loads(state_path.read_text())
+    value["platform_login"] = 7
+    state_path.write_text(json.dumps(value))
+
+    with pytest.raises(RuntimeError, match="manually"):
+        _cleanup(_TenantApi(), state_path, tmp_path / "evidence.json")
+
+
+def test_cleanup_falls_back_to_the_pending_record_when_the_state_is_unreadable(
+    tmp_path: Path, platform_password: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_path = tmp_path / "private-state.json"
+    pending = tmp_path / "pending-tenant.json"
+    state_path.write_text("{truncated")
+    pending.write_text(json.dumps({"tenant_id": str(TENANT_ID), "platform_login": "seed-owner"}))
+    api = _TenantApi()
+
+    assert _cleanup(api, state_path, tmp_path / "evidence.json") == "closed"
+
+    assert api.closes()[0][0] == f"/v1/platform/tenants/{TENANT_ID}"
+    assert not pending.exists()
+    captured = capsys.readouterr()
+    assert "acceptance_state=unreadable using=pending-tenant" in captured.err
+    assert f"tenant_close=closed tenant_id={TENANT_ID}" in captured.out
+
+
+@pytest.mark.parametrize("pending", ["{truncated", json.dumps({"tenant_id": 7, "platform_login": "x"})])
+def test_cleanup_with_state_and_pending_both_unreadable_says_to_close_manually(
+    tmp_path: Path, platform_password: None, pending: str
+) -> None:
+    (tmp_path / "private-state.json").write_text("{truncated")
+    (tmp_path / "pending-tenant.json").write_text(pending)
+    api = _TenantApi()
+
+    with pytest.raises(RuntimeError, match="manually"):
+        _cleanup(api, tmp_path / "private-state.json", tmp_path / "evidence.json")
+    assert api.requests == []
+
+
+def test_before_refusal_names_the_open_tenant_and_the_cleanup_command(
+    tmp_path: Path, platform_password: None
+) -> None:
+    (tmp_path / "pending-tenant.json").write_text(
+        json.dumps({"tenant_id": str(TENANT_ID), "platform_login": "seed-owner"})
+    )
+
+    with pytest.raises(RuntimeError) as refused:
+        _before(_TenantApi(), tmp_path / "private-state.json", tmp_path / "e.json", "seed-owner")
+    assert f"tenant_id={TENANT_ID}" in str(refused.value)
+    assert "run-live-acceptance.sh --cleanup CA_CERT" in str(refused.value)
+
+
+def test_before_refusal_still_refuses_when_the_pending_record_is_unreadable(
+    tmp_path: Path, platform_password: None
+) -> None:
+    (tmp_path / "pending-tenant.json").write_text("{truncated")
+    api = _TenantApi()
+
+    with pytest.raises(RuntimeError, match="tenant_id=unreadable"):
+        _before(api, tmp_path / "private-state.json", tmp_path / "e.json", "seed-owner")
+    assert api.requests == []
+
+
+@requires_bash
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (json.dumps({"tenant_id": str(TENANT_ID), "platform_login": "seed-owner"}), str(TENANT_ID)),
+        ("{truncated", "unreadable"),
+        (None, "unreadable"),
+    ],
+)
+def test_shell_refusal_reads_the_pending_tenant_id(
+    tmp_path: Path, content: str | None, expected: str
+) -> None:
+    pending = tmp_path / "pending-tenant.json"
+    if content is not None:
+        pending.write_text(content)
+
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; acceptance_pending_tenant_id "$2"',
+            "bash",
+            str(ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"),
+            str(pending),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.stdout.strip() == expected
+
+
+def test_shell_refusal_message_names_the_tenant() -> None:
+    source = (ROOT / "deploy/aliyun/seed/run-live-acceptance.sh").read_text()
+    refusal = source[source.index("if acceptance_pending_blocks_run"):]
+    refusal = refusal[: refusal.index("fi\n")]
+    assert 'tenant_id=$(acceptance_pending_tenant_id "$pending_file")' in refusal
+
+
+def test_run_lock_is_taken_before_the_exit_trap_and_the_venv_removal() -> None:
+    source = (ROOT / "deploy/aliyun/seed/run-live-acceptance.sh").read_text()
+    main = source[source.index("main() {"):]
+    lock = main.index('acceptance_lock "$acceptance_root/.run.lock" || exit 2')
+    # Both a normal run and --cleanup pass through the lock.
+    assert lock < main.index('rm -rf -- "$acceptance_venv"')
+    assert lock < main.index("trap cleanup EXIT")
+    assert lock < main.index('if [[ "$cleanup_only" -eq 1 ]]')
+
+
+@requires_bash
+@pytest.mark.skipif(shutil.which("flock") is None, reason="flock (util-linux) is not installed")
+def test_run_lock_refuses_a_second_holder(tmp_path: Path) -> None:
+    lock = tmp_path / ".run.lock"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; acceptance_lock "$2" || exit 9; '
+            '( acceptance_lock "$2" ) && echo second=acquired || echo second=refused',
+            "bash",
+            str(ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"),
+            str(lock),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.stdout.strip() == "second=refused"
+    assert "another run-live-acceptance.sh is running" in result.stderr
+
+
+@requires_bash
+def test_run_lock_without_flock_says_so(tmp_path: Path) -> None:
+    empty_path = tmp_path / "bin"
+    empty_path.mkdir()
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; PATH="$3"; acceptance_lock "$2"',
+            "bash",
+            str(ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"),
+            str(tmp_path / ".run.lock"),
+            str(empty_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert "flock (util-linux) is not installed" in result.stderr
+    assert "another run-live-acceptance.sh is running" not in result.stderr
+
+
+@requires_bash
+@pytest.mark.skipif(shutil.which("flock") is None, reason="flock (util-linux) is not installed")
+def test_run_lock_refuses_a_symbolic_link(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere"
+    lock = tmp_path / ".run.lock"
+    lock.symlink_to(target)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; acceptance_lock "$2"',
+            "bash",
+            str(ROOT / "deploy/aliyun/seed/run-live-acceptance.sh"),
+            str(lock),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert "is a symbolic link" in result.stderr
+    assert not target.exists()
+
+
+def test_service_user_commands_do_not_inherit_the_run_lock() -> None:
+    source = (ROOT / "deploy/aliyun/seed/run-live-acceptance.sh").read_text()
+    main = source[source.index("main() {"):]
+    runuser_calls = main.count("runuser -u")
+    # Each runuser call ends at a line starting with "' bash" (its argv).
+    closers = [line for line in main.splitlines() if line.lstrip().startswith("' bash")]
+    assert len(closers) == runuser_calls
+    assert all(line.rstrip().endswith("9>&-") for line in closers)

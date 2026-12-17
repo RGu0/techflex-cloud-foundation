@@ -52,6 +52,39 @@ acceptance_pending_blocks_run() {
     [[ -f "$pending_path" && ! -f "$state_path" ]]
 }
 
+# RAY-1159: the tenant id in a pending-tenant record, for messages only.
+acceptance_pending_tenant_id() {
+    local pending_path="$1"
+    local tenant_id=""
+    if [[ -r "$pending_path" ]]; then
+        tenant_id="$(sed -n 's/.*"tenant_id": *"\([0-9a-fA-F-]\{36\}\)".*/\1/p' "$pending_path" | head -n 1)"
+    fi
+    printf '%s\n' "${tenant_id:-unreadable}"
+}
+
+# RAY-1159: one acceptance run or --cleanup at a time. Holds an exclusive,
+# non-blocking flock on file descriptor 9 until the script exits.
+acceptance_lock() {
+    local lock_path="$1"
+    if ! command -v flock >/dev/null 2>&1; then
+        echo "flock (util-linux) is not installed; cannot take the run lock $lock_path" >&2
+        return 1
+    fi
+    # The acceptance directory belongs to the service user; never follow a link.
+    if [[ -L "$lock_path" ]]; then
+        echo "refusing the run lock: $lock_path is a symbolic link" >&2
+        return 1
+    fi
+    if ! exec 9>>"$lock_path"; then
+        echo "cannot open the run lock $lock_path" >&2
+        return 1
+    fi
+    if ! flock -n 9; then
+        echo "another run-live-acceptance.sh is running (lock $lock_path); try again when it has finished" >&2
+        return 1
+    fi
+}
+
 acceptance_phase() {
     local state_path="$1"
     local restart_path="$2"
@@ -115,6 +148,10 @@ env_file="/etc/feetforceplate/seed.env"
 acceptance_venv="$acceptance_root/venv"
 
 install -d -o "$service_user" -g "$service_user" -m 0700 "$acceptance_root"
+# RAY-1159: lock before the exit trap exists and before touching the venv, so a
+# refused second run neither removes the running one's venv nor closes its tenant.
+# Commands run as the service user get 9>&- so none of them inherits the lock.
+acceptance_lock "$acceptance_root/.run.lock" || exit 2
 rm -rf -- "$acceptance_venv"
 # RAY-1152: every tenant this script creates is CLOSED before it exits. A
 # failure inside before-restart is closed by the Python phase itself; any
@@ -147,7 +184,7 @@ run_seed_python() {
             --ca-file "$2" \
             --state "$3" \
             --evidence "$4"
-    ' bash "$phase" "$ca_cert" "$state_file" "$evidence_file"
+    ' bash "$phase" "$ca_cert" "$state_file" "$evidence_file" 9>&-
 }
 
 if [[ "$cleanup_only" -eq 1 ]]; then
@@ -164,7 +201,8 @@ if [[ "$cleanup_only" -eq 1 ]]; then
 fi
 
 if acceptance_pending_blocks_run "$state_file" "$pending_file"; then
-    echo "an earlier acceptance tenant is still open" >&2
+    echo "an earlier acceptance tenant (tenant_id=$(acceptance_pending_tenant_id "$pending_file")) is still open" >&2
+    # The exit trap prints the --cleanup command.
     # Not closed by this run: the exit trap leaves it to --cleanup.
     tenant_close="failed"
     exit 2
@@ -211,7 +249,7 @@ runuser -u "$service_user" -- bash -c '
     set +a
     exec ./deploy/aliyun/seed/venv-python.sh scripts/verify_aliyun_oss_live.py \
         --output "$1"
-' bash "$oss_evidence_file"
+' bash "$oss_evidence_file" 9>&-
 runuser -u "$service_user" -- bash -c '
     set -euo pipefail
     cd /opt/feetforceplate/app
@@ -230,7 +268,7 @@ runuser -u "$service_user" -- bash -c '
         tests/test_ffp_postgres_access_repository.py \
         --deselect tests/test_ffp_postgres_access_repository.py::test_adapter_and_migration_encode_locking_routing_and_least_privilege \
         --junitxml "$1" -q
-' bash "$junit_file"
+' bash "$junit_file" 9>&-
 
 runuser -u "$service_user" -- bash -c '
     export FEETFORCEPLATE_VENV=/var/lib/feetforceplate/acceptance/venv
@@ -246,7 +284,7 @@ value = json.loads(path.read_text())
 value["postgres_role_parity_verified"] = True
 path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 PY
-' bash "$app_root/deploy/aliyun/seed/venv-python.sh" "$evidence_file"
+' bash "$app_root/deploy/aliyun/seed/venv-python.sh" "$evidence_file" 9>&-
 
 tenant_close="failed"
 run_seed_python cleanup
