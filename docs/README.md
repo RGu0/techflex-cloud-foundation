@@ -36,6 +36,7 @@ integrating the library.
   - [0.9.4 Release Preparation](guides/release-0.9.4-preparation.md)
   - [0.9.5 Release Preparation](guides/release-0.9.5-preparation.md)
   - [0.9.6 Release Preparation](guides/release-0.9.6-preparation.md)
+  - [0.9.8 Release Preparation](guides/release-0.9.8-preparation.md)
   - [0.9.7 Release Preparation](guides/release-0.9.7-preparation.md)
 - [API Reference](api-reference.md) — every exported symbol, generated from
   docstrings and drift-checked in CI.
