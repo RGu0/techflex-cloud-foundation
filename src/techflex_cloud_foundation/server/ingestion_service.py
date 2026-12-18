@@ -101,6 +101,14 @@ class IngestionService:
             else (self.payload_registry.get(s).manifest_schema for s in self._payload_schemas)
         )
 
+    @property
+    def nonvalid_archive_available(self) -> bool:
+        return (
+            self._allow_nonvalid_force_plate_archive
+            and "raw-segment/1" in self._payload_schemas
+            and MANIFEST_SCHEMA_FOR_PAYLOAD["raw-segment/1"] in self._manifest_schemas
+        )
+
     def parse_session(self, document: Any) -> Any:
         return parse_session(document, self.payload_registry)
 

@@ -4,6 +4,9 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import hashlib
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from uuid import UUID, uuid4
 
@@ -66,6 +69,7 @@ from techflex_cloud_foundation.server.auth import TerminalTokenIssuer
 from techflex_cloud_foundation.server.device_management.service import DeviceManagementService
 from techflex_cloud_foundation.server.ingestion_service import IngestionService
 from techflex_cloud_foundation.server.repository import InMemoryPlatformRepository
+from techflex_cloud_foundation.server.rollback_evidence import RollbackEvidence
 from techflex_cloud_foundation.server.segment_store import SegmentObjectStore
 from techflex_cloud_foundation.server.subject_service import (
     IdentityProtector,
@@ -118,6 +122,82 @@ class TenantAccessIngestionTests(unittest.IsolatedAsyncioTestCase):
         changed = request.model_copy(update={"config_snapshot": {"changed": True}})
         response = await self.client.post("/v1/sessions", headers=headers, json=changed.model_dump(mode="json"))
         self.assertEqual(response.status_code, 409, response.text)
+
+    async def test_rollback_evidence(self):
+        token = self.session.access_token
+        await self.create_subject_and_consent(token)
+        self.assertEqual((await self.create_session(token, self.session_id)).status_code, 201)
+        manifest = SessionManifest(
+            segment_count=1, total_frames=1, total_bytes=1,
+            segments=(ManifestSegment(index=0, sha256="b" * 64, size_bytes=1, frame_count=1),),
+            ended_at=self.now, local_quality_outcome="INVALID",
+        )
+        base = f"/v1/sessions/{self.session_id}"
+        operation = str(uuid4())
+        digest = canonical_sha256(manifest)
+        post_headers = {
+            **self.headers(token), "X-Terminal-ID": str(self.installation_id), "Idempotency-Key": "complete",
+            "X-Upload-Operation-ID": operation, "X-Upload-Attempt-Count": "1",
+            "X-Schema-Version": manifest.schema_version, "X-Content-SHA256": digest,
+        }
+        params = {"operation_id": operation, "attempt_count": "1", "manifest_sha256": digest}
+        with TemporaryDirectory() as private:
+            evidence = RollbackEvidence(
+                "https://cloud.test:7443", uuid4(), self.now - timedelta(minutes=1),
+                self.now + timedelta(hours=1), Path(private) / "refusals.sqlite",
+            )
+
+            def endpoint(restored, window=evidence):
+                app = create_app(ServiceContainer(
+                    ingestion=IngestionService(
+                        self.data_repository, SegmentObjectStore(InMemoryObjectStore()),
+                        allow_nonvalid_force_plate_archive=restored,
+                    ),
+                    tenant_tokens=self.tenant_tokens,
+                    rollback_evidence=window,
+                ))
+                return AsyncClient(transport=ASGITransport(app=app), base_url=evidence.target)
+
+            async def read(client, bearer=token, **changes):
+                response = await client.get(
+                    base + "/rollback-evidence", params={**params, **changes}, headers={**self.headers(bearer), "X-Terminal-ID": str(self.installation_id)},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn("no-store", response.headers["cache-control"])
+                return response.json()["data"]
+
+            async with endpoint(False) as client:
+                self.assertIsNone(await read(client))
+                self.assertFalse(evidence.ledger.exists())
+                bad = await client.post(base + "/complete", headers={**post_headers, "X-Content-SHA256": "0" * 64}, json=manifest.model_dump(mode="json"))
+                self.assertGreaterEqual(bad.status_code, 400)
+                self.assertIsNone(await read(client))
+                rejected = await client.post(base + "/complete", headers=post_headers, json=manifest.model_dump(mode="json"))
+                self.assertEqual(rejected.status_code, 422, rejected.text)
+                if not hasattr(os, "geteuid"):
+                    # A non-POSIX host cannot establish the seed ledger ownership.
+                    self.assertIsNone(await read(client))
+                    self.assertFalse(evidence.ledger.exists())
+                    return
+                self.assertEqual((await read(client))["compatibility"], "incompatible")
+
+            before = evidence.ledger.read_bytes()
+            async with endpoint(True) as client:
+                result = await read(client)
+                self.assertEqual(result["compatibility"], "restored")
+                self.assertEqual(result["incident_id"], str(evidence.incident_id))
+                self.assertTrue(result["authorized"] and result["identity_matches"] and result["cause_verified"])
+                self.assertEqual(result["manifest_sha256"], digest)
+                for changes in ({"operation_id": str(uuid4())}, {"attempt_count": "2"}, {"manifest_sha256": "1" * 64}):
+                    self.assertIsNone(await read(client, **changes))
+                for field in ("account_id", "tenant_id", "client_installation_id"):
+                    self.assertIsNone(await read(client, self.altered_token(**{field: uuid4()})))
+                denied = self.altered_token(capabilities=self.session.capabilities.model_copy(update={"allow_upload": False}))
+                self.assertEqual((await client.get(base + "/rollback-evidence", params=params, headers=self.headers(denied))).status_code, 403)
+            for window in (None, replace(evidence, incident_id=uuid4()), replace(evidence, target="https://other.test:7443"), replace(evidence, ends=self.now)):
+                async with endpoint(True, window) as client:
+                    self.assertIsNone(await read(client))
+            self.assertEqual(evidence.ledger.read_bytes(), before)
 
     async def test_allow_upload_false_denies_every_resume_endpoint(self):
         refreshed, authorization = await self.suspended_grant()

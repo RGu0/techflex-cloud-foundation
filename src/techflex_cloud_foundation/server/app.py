@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 from dataclasses import dataclass
@@ -96,6 +97,7 @@ from techflex_cloud_foundation.payload_contracts import (
 from techflex_cloud_foundation.platform_errors import (
     AuthenticationError,
     PlatformError,
+    QualityGateRejected,
     RepositoryUnavailable,
     RequestContractError,
     ResourceNotFound,
@@ -123,6 +125,7 @@ from techflex_cloud_foundation.server.principal import (
     tenant_ingestion_principal,
 )
 from techflex_cloud_foundation.server.report_copy.models import LocalBasicCopyRequest
+from techflex_cloud_foundation.server.rollback_evidence import Attempt, RollbackEvidence
 from techflex_cloud_foundation.server.session_hold.models import (
     HoldApplyBody,
     HoldApplyRequest,
@@ -165,6 +168,7 @@ class ServiceContainer:
     insole_inventory: Any = None
     subject_sync: Any = None
     terminal_diagnostics: Any = None
+    rollback_evidence: RollbackEvidence | None = None
 
 
 # RAY-834: database failures a retry can cure; RAY-1028 adds an object store
@@ -1545,10 +1549,57 @@ def create_app(container: ServiceContainer) -> FastAPI:
         body = await _session_manifest_body(request, parser)
         if body.schema_version != schema_version:
             raise RequestContractError("X-Schema-Version 与最终清单不一致")
-        result = await cast(IngestionService, container.ingestion).complete_session(
-            context, session_id, body, content_sha256, idempotency_key
-        )
+        try:
+            result = await ingestion.complete_session(
+                context, session_id, body, content_sha256, idempotency_key
+            )
+        except QualityGateRejected:
+            # Observe only the actual digest-checked raw manifest refusal.
+            evidence = container.rollback_evidence
+            operations = request.headers.getlist("X-Upload-Operation-ID")
+            counts = request.headers.getlist("X-Upload-Attempt-Count")
+            if (
+                evidence is not None and not ingestion.nonvalid_archive_available
+                and request.headers.getlist("X-Terminal-ID") == [str(context.terminal_id)]
+                and len(request.headers.getlist("Authorization")) == 1
+                and len(operations) == len(counts) == 1
+                and isinstance(body, SessionManifest)
+                and body.schema_version == "session-manifest/1"
+                and body.local_quality_outcome in ("INVALID", "INCOMPLETE")
+            ):
+                attempt = Attempt.parse(operations[0], counts[0], content_sha256)
+                if attempt is not None:
+                    await asyncio.to_thread(evidence.record_rejection, context, session, attempt)
+            raise
         return _data_response(request, result)
+
+    @app.get("/v1/sessions/{session_id}/rollback-evidence")
+    async def rollback_evidence(
+        request: Request, session_id: UUID, context: DataDependency,
+        operation_id: str, attempt_count: str, manifest_sha256: str,
+    ) -> Any:
+        context.ensure_can_upload()
+        evidence = container.rollback_evidence
+        attempt = Attempt.parse(operation_id, attempt_count, manifest_sha256)
+        data = None
+        if (
+            evidence is not None and attempt is not None and context.account_id
+            and request.headers.getlist("X-Terminal-ID") == [str(context.terminal_id)]
+            and len(request.headers.getlist("Authorization")) == 1
+            and len(request.query_params.multi_items()) == 3
+        ):
+            ingestion = cast(IngestionService, container.ingestion)
+            try:
+                session = await ingestion._session(context, session_id)
+            except (ResourceNotFound, TenantAccessDenied):
+                pass
+            else:
+                data = await asyncio.to_thread(
+                    evidence.read, context, session, attempt, ingestion.nonvalid_archive_available
+                )
+        response = _data_response(request, data)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @app.get("/v1/sessions/{session_id}/status")
     async def session_status(

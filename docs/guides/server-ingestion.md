@@ -148,6 +148,56 @@ PostgreSQL commits `session.raw.archived.v1` with the receipt and `INGESTED`.
 An idempotent replay returns the same receipt and adds no event. Raw archival
 does not request analysis or generate a report. The flag defaults to off.
 
+## Read-only rollback evidence for the desktop client (RAY-1162)
+
+A disabled archive gate alone does not identify a rollback. The seed service
+can observe refusals during an explicitly declared rollback incident. This
+requires an instrumented release on **both sides** of the capability switch.
+An older binary without this observer produces no evidence. Never reconstruct
+history from a 422, a timestamp, a diagnostic code or a client assertion.
+
+The feature defaults to off. For a separately approved incident the trusted
+seed operator supplies these settings through the existing private configuration:
+
+- `FEETFORCEPLATE_PUBLIC_BASE_URL` names the actual HTTPS origin on port 7443.
+  Use one origin with consistent routing and capability across serving workers.
+- `FEETFORCEPLATE_ROLLBACK_INCIDENT` is a unique nonzero UUID per rollback.
+  `FEETFORCEPLATE_ROLLBACK_START` and `FEETFORCEPLATE_ROLLBACK_END` are
+  timezone-aware ISO 8601 bounds, inclusive then exclusive, at most seven days
+  apart. Retain the same values through restoration. Never recycle an incident.
+- `FEETFORCEPLATE_ROLLBACK_DIRECTORY` names a pre-existing absolute, private
+  service-owned directory (0700) on the seed host. Use trusted ancestors and
+  the same local storage across restarts. Keep it separate from object storage,
+  public roots and source trees. The service stores only hashed bindings and
+  manifest digests in `refusals.sqlite`. Retain this ledger under the incident
+  evidence policy. A missing or unreadable ledger cannot support a positive answer.
+
+On the ordinary authenticated completion POST the desktop client may include
+`X-Upload-Operation-ID` (canonical UUID) and `X-Upload-Attempt-Count` (positive
+decimal queue count). These identify the request, never the reason for rejection.
+Only the actual digest-checked raw force-plate quality refusal for INVALID or
+INCOMPLETE while the archive gate is closed creates a record. A conflicting
+digest for the same binding invalidates it. The upload outcome stays unchanged.
+
+Use `GET /v1/sessions/{session_id}/rollback-evidence` with exactly
+`operation_id`, `attempt_count`, and `manifest_sha256` (the completion
+`X-Content-SHA256`). Both requests require the existing tenant bearer and
+matching `X-Terminal-ID` for evidence. The account, tenant, terminal, hardware,
+license, original session request, attempt, target and incident must still match.
+The service checks current upload capability and a receiving session with
+no completed manifest. The standard response has `data: null` on missing
+evidence. Treat all failures as unknown. A match returns `target`, `incident_id`,
+`session_id`, `operation_id`, `attempt_count`, `manifest_sha256`,
+`compatibility` (incompatible or restored from the running ingestion gate),
+`cause_verified`, `identity_matches`, `authorized`, and `expires_at` (UTC,
+at most 60 seconds and bounded by token and incident expiration).
+Recheck all bindings at display time. This read neither grants permission nor
+performs an upload, guarantees other completion checks, or indicates success.
+
+The endpoint is outside the mobile API export. The offline ASGI test
+`test_rollback_evidence` in `tests/test_ffp_tenant_access_ingestion.py`
+exercises a real rejection and a second service instance reading the same ledger.
+
 ## Conflicted sessions
 
 Uploading different content at an accepted segment index marks the session

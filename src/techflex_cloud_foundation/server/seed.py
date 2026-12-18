@@ -7,10 +7,12 @@ import base64
 import binascii
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 import os
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlparse
+from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -55,6 +57,7 @@ from techflex_cloud_foundation.server.insole_inventory.postgres import (
 )
 from techflex_cloud_foundation.server.insole_inventory.service import InsoleInventoryService
 from techflex_cloud_foundation.server.postgres import PostgresPlatformRepository
+from techflex_cloud_foundation.server.rollback_evidence import RollbackEvidence
 from techflex_cloud_foundation.server.segment_store import SegmentObjectStore
 from techflex_cloud_foundation.server.subject_service import (
     IdentityProtector,
@@ -134,6 +137,7 @@ class SeedSettings:
     platform_token_key_id: str = "platform/1"
     identity_key_version: str = "identity/1"
     allow_nonvalid_force_plate_archive: bool = False
+    rollback_evidence: RollbackEvidence | None = None
 
     def __post_init__(self) -> None:
         if self.object_backend not in {"filesystem", "aliyun-oss"}:
@@ -157,6 +161,8 @@ class SeedSettings:
         _raw_b64(self.license_private_key_b64, "License private key", length=32)
         if not self.license_key_id.strip():
             raise ValueError("License key ID is required")
+        if self.rollback_evidence and self.rollback_evidence.target != self.public_base_url.rstrip("/"):
+            raise ValueError("rollback evidence target differs from the public origin")
         parsed_url = urlparse(self.public_base_url)
         if parsed_url.scheme != "https" or not parsed_url.netloc:
             raise ValueError("public base URL must be absolute HTTPS")
@@ -263,6 +269,13 @@ class SeedSettings:
             tenant_token_key_id=values.get("FEETFORCEPLATE_TENANT_TOKEN_KEY_ID", "tenant/1"),
             platform_token_key_id=values.get("FEETFORCEPLATE_PLATFORM_TOKEN_KEY_ID", "platform/1"),
             identity_key_version=values.get("FEETFORCEPLATE_IDENTITY_KEY_VERSION", "identity/1"),
+            rollback_evidence=RollbackEvidence(
+                target=required("FEETFORCEPLATE_PUBLIC_BASE_URL").rstrip("/"),
+                incident_id=UUID(required("FEETFORCEPLATE_ROLLBACK_INCIDENT")),
+                starts=datetime.fromisoformat(required("FEETFORCEPLATE_ROLLBACK_START")),
+                ends=datetime.fromisoformat(required("FEETFORCEPLATE_ROLLBACK_END")),
+                ledger=Path(required("FEETFORCEPLATE_ROLLBACK_DIRECTORY")) / "refusals.sqlite",
+            ) if values.get("FEETFORCEPLATE_ROLLBACK_INCIDENT") else None,
             allow_nonvalid_force_plate_archive=(
                 values.get("FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE") == "1"
             ),
@@ -383,6 +396,7 @@ async def build_seed_app(
     identity_reader = PostgresRecoveryIdentityReader(tenant_pool, identity)
     app = create_app(
         ServiceContainer(
+            rollback_evidence=settings.rollback_evidence,
             ingestion=IngestionService(
                 data_repository, SegmentObjectStore(objects),
                 allow_nonvalid_force_plate_archive=settings.allow_nonvalid_force_plate_archive,
