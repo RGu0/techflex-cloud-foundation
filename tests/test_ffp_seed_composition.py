@@ -286,3 +286,28 @@ def test_aliyun_oss_readiness_uses_the_remote_bucket_not_local_directory() -> No
             assert objects.ready_checks == 1
 
     asyncio.run(exercise())
+
+
+def test_rollback_observer_requires_explicit_origin_and_bounded_incident(tmp_path: Path) -> None:
+    env = {f"FEETFORCEPLATE_{key.upper()}": str(value) for key, value in _values(tmp_path / "objects").items()}
+    env["FEETFORCEPLATE_TRUSTED_PROXIES"] = "127.0.0.1"
+    assert SeedSettings.from_env(env).rollback_evidence is None
+    env["FEETFORCEPLATE_ROLLBACK_INCIDENT"] = "e249b57d-bad3-4dae-842d-adc9eb16627c"
+    with pytest.raises(ValueError, match="ROLLBACK_START"):
+        SeedSettings.from_env(env)
+    env.update(
+        FEETFORCEPLATE_ROLLBACK_START="2026-12-01T01:00:00Z",
+        FEETFORCEPLATE_ROLLBACK_END="2026-12-01T02:00:00Z",
+        FEETFORCEPLATE_ROLLBACK_DIRECTORY=str(tmp_path / "private"),
+    )
+    observer = SeedSettings.from_env(env).rollback_evidence
+    assert observer is not None and observer.target == "https://seed.example.test:7443"
+    assert not observer.ledger.exists()
+    for key, value in (
+        ("PUBLIC_BASE_URL", "https://seed.example.test:443"),
+        ("ROLLBACK_START", "2026-12-01T03:00:00Z"),
+        ("ROLLBACK_END", "2026-12-01T02:00:00"),
+        ("ROLLBACK_DIRECTORY", "relative"),
+    ):
+        with pytest.raises(ValueError, match="rollback evidence window"):
+            SeedSettings.from_env({**env, f"FEETFORCEPLATE_{key}": value})
