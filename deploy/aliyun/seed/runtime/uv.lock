@@ -774,7 +774,7 @@ acceptance = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "techflex-cloud-foundation", extras = ["server"], url = "https://github.com/RGu0/techflex-cloud-foundation/releases/download/v0.9.7/techflex_cloud_foundation-0.9.7-py3-none-any.whl" }]
+requires-dist = [{ name = "techflex-cloud-foundation", extras = ["server"], url = "https://github.com/RGu0/techflex-cloud-foundation/releases/download/v0.9.8/techflex_cloud_foundation-0.9.8-py3-none-any.whl" }]
 
 [package.metadata.requires-dev]
 acceptance = [{ name = "pytest", specifier = ">=8,<10" }]
@@ -1501,15 +1501,15 @@ wheels = [
 
 [[package]]
 name = "techflex-cloud-foundation"
-version = "0.9.7"
-source = { url = "https://github.com/RGu0/techflex-cloud-foundation/releases/download/v0.9.7/techflex_cloud_foundation-0.9.7-py3-none-any.whl" }
+version = "0.9.8"
+source = { url = "https://github.com/RGu0/techflex-cloud-foundation/releases/download/v0.9.8/techflex_cloud_foundation-0.9.8-py3-none-any.whl" }
 dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
     { name = "pydantic" },
 ]
 wheels = [
-    { url = "https://github.com/RGu0/techflex-cloud-foundation/releases/download/v0.9.7/techflex_cloud_foundation-0.9.7-py3-none-any.whl", hash = "sha256:995ce0ef188ed87d3a45456746407a56fcdd4ca51966025a4bf59eb379a32d87" },
+    { url = "https://github.com/RGu0/techflex-cloud-foundation/releases/download/v0.9.8/techflex_cloud_foundation-0.9.8-py3-none-any.whl", hash = "sha256:d66eef9f62e46d558a7653145fe6ebc3ea531e7bf625bc4f6b61f0f593f4ed23" },
 ]
 
 [package.optional-dependencies]
