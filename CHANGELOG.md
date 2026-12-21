@@ -11,13 +11,25 @@ at least one minor release before a later major removal.
 
 ## Unreleased
 
+## 0.9.8 - pending release (2026-12-17)
+
+### Added
+
+- An authenticated desktop query for a blocked force-plate upload can now
+  verify a rejection recorded during a managed rollback (RAY-1162). Recording
+  is off by default. It requires an instrumented seed service and a matching
+  client attempt. Missing evidence stays unknown. No schema migration is needed.
+
 ### Changed
 
 - Pin the seed deployment runtime to the published Foundation 0.9.7 server
   wheel, and document turning the non-valid raw archive setting on and off
   for the integration host (RAY-1153).
+- Close temporary live-acceptance tenants and protect recovery when an
+  acceptance run is interrupted (RAY-1152, RAY-1159). Document the cluster-wide
+  effects of the cutover rehearsal (RAY-1158).
 
-## 0.9.7 - pending release (2026-12-15)
+## 0.9.7 - 2026-12-16
 
 ### Added
 
