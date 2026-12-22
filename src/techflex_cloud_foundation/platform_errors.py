@@ -104,6 +104,62 @@ class InsoleCursorInvalid(PlatformError):
     action = "RESTART_FULL_SYNC"
 
 
+# RAY-1171 insole-use certificates and bind licences (protocol V1.6).
+class InsoleAuthorityUnavailable(PlatformError):
+    code = "E-IAU-503-UNAVAILABLE"
+    http_status = 503
+    action = "CONTACT_SUPPORT"
+
+
+class InsoleAuthorityKeyInvalid(PlatformError):
+    code = "E-IAU-422-PUBLIC-KEY"
+    http_status = 422
+    action = "REGENERATE_KEY"
+
+
+class SupervisorPasswordNotSet(PlatformError):
+    code = "E-IAU-409-SUPERVISOR-NOT-SET"
+    http_status = 409
+    action = "SET_SUPERVISOR_PASSWORD"
+
+
+class SupervisorPasswordRejected(PlatformError):
+    code = "E-IAU-403-SUPERVISOR-PASSWORD"
+    http_status = 403
+    action = "VERIFY_CREDENTIALS"
+
+
+class AccountPasswordRejected(PlatformError):
+    code = "E-IAU-403-ACCOUNT-PASSWORD"
+    http_status = 403
+    action = "VERIFY_CREDENTIALS"
+
+
+class SupervisorPasswordLocked(PlatformError):
+    code = "E-IAU-429-LOCKED"
+    http_status = 429
+    retryable = True
+    action = "RETRY_LATER"
+
+
+class InsoleOwnedElsewhere(PlatformError):
+    code = "E-IAU-409-OWNED-ELSEWHERE"
+    http_status = 409
+    action = "CONTACT_SUPPORT"
+
+
+class InsoleNotOwned(PlatformError):
+    code = "E-IAU-409-NOT-OWNED"
+    http_status = 409
+    action = "REQUEST_BIND_LICENCE"
+
+
+class InsoleIdentityChanged(PlatformError):
+    code = "E-IAU-409-IDENTITY-CHANGED"
+    http_status = 409
+    action = "CONTACT_SUPPORT"
+
+
 # RAY-907 institutional subject sync. The revision conflict carries the
 # current record in ``details.current``; the number conflict names the owner
 # with ``details.subject_uuid`` and ``details.external_id_masked``.

@@ -299,6 +299,98 @@
         "title": "BatteryReading",
         "type": "object"
       },
+      "BindLicenceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Device",
+            "type": "string"
+          },
+          "org_seq": {
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "title": "Org Seq",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device",
+          "org_seq"
+        ],
+        "title": "BindLicenceRequest",
+        "type": "object"
+      },
+      "BindLicenceResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Device",
+            "type": "string"
+          },
+          "key_id": {
+            "maximum": 255,
+            "minimum": 0,
+            "title": "Key Id",
+            "type": "integer"
+          },
+          "org": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Org",
+            "type": "string"
+          },
+          "seq": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "signature": {
+            "maxLength": 88,
+            "minLength": 88,
+            "title": "Signature",
+            "type": "string"
+          },
+          "tablet": {
+            "const": "0000000000000000",
+            "default": "0000000000000000",
+            "title": "Tablet",
+            "type": "string"
+          },
+          "type": {
+            "const": 1,
+            "default": 1,
+            "title": "Type",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key_id",
+          "device",
+          "org",
+          "seq",
+          "signature"
+        ],
+        "title": "BindLicenceResponse",
+        "type": "object"
+      },
+      "BindLicenceResponseEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/BindLicenceResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "BindLicenceResponseEnvelope",
+        "type": "object"
+      },
       "BusinessErrorEnvelope": {
         "properties": {
           "error": {
@@ -314,6 +406,14 @@
         ],
         "title": "BusinessErrorEnvelope",
         "type": "object"
+      },
+      "CertificateRole": {
+        "enum": [
+          "terminal",
+          "supervisor"
+        ],
+        "title": "CertificateRole",
+        "type": "string"
       },
       "ConsentCreateRequest": {
         "additionalProperties": false,
@@ -528,6 +628,57 @@
         "title": "DiagnosticUploadResponseEnvelope",
         "type": "object"
       },
+      "DirectoryInsole": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Device",
+            "type": "string"
+          },
+          "identity_key": {
+            "anyOf": [
+              {
+                "maxLength": 88,
+                "minLength": 88,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Identity Key"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "title": "DirectoryInsole",
+        "type": "object"
+      },
+      "DirectoryTerminal": {
+        "additionalProperties": false,
+        "properties": {
+          "tablet": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Tablet",
+            "type": "string"
+          },
+          "terminal_name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Terminal Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tablet",
+          "terminal_name"
+        ],
+        "title": "DirectoryTerminal",
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -680,6 +831,152 @@
         "title": "InsoleChangesResponseEnvelope",
         "type": "object"
       },
+      "InsoleCredentialRequest": {
+        "additionalProperties": false,
+        "description": "Register (or confirm) the terminal's static key and fetch its certificates.",
+        "properties": {
+          "public_key": {
+            "maxLength": 88,
+            "minLength": 88,
+            "title": "Public Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key"
+        ],
+        "title": "InsoleCredentialRequest",
+        "type": "object"
+      },
+      "InsoleCredentialResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "certificate": {
+            "$ref": "#/components/schemas/IssuedCertificate"
+          },
+          "org": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Org",
+            "type": "string"
+          },
+          "supervisor_certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssuedCertificate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "supervisor_password_set": {
+            "title": "Supervisor Password Set",
+            "type": "boolean"
+          },
+          "tablet": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Tablet",
+            "type": "string"
+          },
+          "terminal_name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Terminal Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "org",
+          "tablet",
+          "terminal_name",
+          "certificate",
+          "supervisor_password_set"
+        ],
+        "title": "InsoleCredentialResponse",
+        "type": "object"
+      },
+      "InsoleCredentialResponseEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/InsoleCredentialResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "InsoleCredentialResponseEnvelope",
+        "type": "object"
+      },
+      "InsoleDirectoryResponse": {
+        "additionalProperties": false,
+        "description": "What a terminal needs to name holders and to check iStat offline.",
+        "properties": {
+          "epoch": {
+            "minimum": 0,
+            "title": "Epoch",
+            "type": "integer"
+          },
+          "insoles": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryInsole"
+            },
+            "title": "Insoles",
+            "type": "array"
+          },
+          "min_epoch": {
+            "minimum": 0,
+            "title": "Min Epoch",
+            "type": "integer"
+          },
+          "org": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Org",
+            "type": "string"
+          },
+          "supervisor_password_set": {
+            "title": "Supervisor Password Set",
+            "type": "boolean"
+          },
+          "terminals": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryTerminal"
+            },
+            "title": "Terminals",
+            "type": "array"
+          }
+        },
+        "required": [
+          "org",
+          "epoch",
+          "min_epoch",
+          "supervisor_password_set",
+          "terminals",
+          "insoles"
+        ],
+        "title": "InsoleDirectoryResponse",
+        "type": "object"
+      },
+      "InsoleDirectoryResponseEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/InsoleDirectoryResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "InsoleDirectoryResponseEnvelope",
+        "type": "object"
+      },
       "InsoleHolder": {
         "additionalProperties": false,
         "description": "The terminal using the pair; present exactly while ``state`` is ``in_use``.\n\n``terminal_name`` is the holder's name when it reported ``in_use``.",
@@ -738,6 +1035,44 @@
         ],
         "title": "InsoleIdentityKind",
         "type": "string"
+      },
+      "InsoleIdentityResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Device",
+            "type": "string"
+          },
+          "identity_key": {
+            "maxLength": 88,
+            "minLength": 88,
+            "title": "Identity Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "identity_key"
+        ],
+        "title": "InsoleIdentityResponse",
+        "type": "object"
+      },
+      "InsoleIdentityResponseEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/InsoleIdentityResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "InsoleIdentityResponseEnvelope",
+        "type": "object"
       },
       "InsoleNode": {
         "additionalProperties": false,
@@ -1243,6 +1578,45 @@
           "client_installation_id"
         ],
         "title": "InventoryActivationRequest",
+        "type": "object"
+      },
+      "IssuedCertificate": {
+        "additionalProperties": false,
+        "properties": {
+          "certificate": {
+            "maxLength": 208,
+            "minLength": 208,
+            "title": "Certificate",
+            "type": "string"
+          },
+          "epoch": {
+            "minimum": 0,
+            "title": "Epoch",
+            "type": "integer"
+          },
+          "key_id": {
+            "maximum": 255,
+            "minimum": 0,
+            "title": "Key Id",
+            "type": "integer"
+          },
+          "min_epoch": {
+            "minimum": 0,
+            "title": "Min Epoch",
+            "type": "integer"
+          },
+          "role": {
+            "$ref": "#/components/schemas/CertificateRole"
+          }
+        },
+        "required": [
+          "role",
+          "key_id",
+          "epoch",
+          "min_epoch",
+          "certificate"
+        ],
+        "title": "IssuedCertificate",
         "type": "object"
       },
       "LicenseDocumentV2": {
@@ -3516,6 +3890,151 @@
           "meta"
         ],
         "title": "SubjectTagCreateResponseEnvelope",
+        "type": "object"
+      },
+      "SupervisorCredentialRequest": {
+        "additionalProperties": false,
+        "description": "Register this terminal's supervisor key after the password is checked.",
+        "properties": {
+          "public_key": {
+            "maxLength": 88,
+            "minLength": 88,
+            "title": "Public Key",
+            "type": "string"
+          },
+          "supervisor_password": {
+            "maxLength": 256,
+            "minLength": 12,
+            "title": "Supervisor Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "supervisor_password"
+        ],
+        "title": "SupervisorCredentialRequest",
+        "type": "object"
+      },
+      "SupervisorPasswordResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "epoch": {
+            "minimum": 0,
+            "title": "Epoch",
+            "type": "integer"
+          },
+          "supervisor_password_set": {
+            "const": true,
+            "default": true,
+            "title": "Supervisor Password Set",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "epoch"
+        ],
+        "title": "SupervisorPasswordResponse",
+        "type": "object"
+      },
+      "SupervisorPasswordResponseEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SupervisorPasswordResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "SupervisorPasswordResponseEnvelope",
+        "type": "object"
+      },
+      "TakeoverMode": {
+        "enum": [
+          "take",
+          "supervisor",
+          "ticket",
+          "licence"
+        ],
+        "title": "TakeoverMode",
+        "type": "string"
+      },
+      "TakeoverRecordRequest": {
+        "additionalProperties": false,
+        "description": "A takeover the terminal performed, uploaded when it is next online.",
+        "properties": {
+          "device": {
+            "pattern": "^[0-9a-f]{16}$",
+            "title": "Device",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/TakeoverMode"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "previous_holder": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{16}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Holder"
+          },
+          "right_seq": {
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "title": "Right Seq",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device",
+          "mode",
+          "right_seq",
+          "occurred_at"
+        ],
+        "title": "TakeoverRecordRequest",
+        "type": "object"
+      },
+      "TakeoverRecordResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "recorded": {
+            "const": true,
+            "default": true,
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "title": "TakeoverRecordResponse",
+        "type": "object"
+      },
+      "TakeoverRecordResponseEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TakeoverRecordResponse"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "TakeoverRecordResponseEnvelope",
         "type": "object"
       },
       "TerminalActivationRequest": {
@@ -5882,6 +6401,1097 @@
           {
             "action": "EXPORT_DIAGNOSTIC",
             "code": "E-API-409",
+            "http_status": 409,
+            "retryable": false
+          }
+        ]
+      }
+    },
+    "/v1/insole-authority/bind-licences": {
+      "post": {
+        "operationId": "insole_authority_bind_licence_v1_insole_authority_bind_licences_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindLicenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindLicenceResponseEnvelope"
+                }
+              }
+            },
+            "description": "Success (200 may be an idempotent replay)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          }
+        },
+        "summary": "Insole Authority Bind Licence",
+        "x-ffp-error-codes": [
+          {
+            "action": "REFRESH_CREDENTIAL",
+            "code": "E-AUT-401",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_ADMINISTRATOR",
+            "code": "E-TRM-401-REVOKED",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_ADMINISTRATOR",
+            "code": "E-TRM-403-LICENSE-INACTIVE",
+            "http_status": 403,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_SUPPORT",
+            "code": "E-IAU-409-OWNED-ELSEWHERE",
+            "http_status": 409,
+            "retryable": false
+          },
+          {
+            "action": "FIX_REQUEST",
+            "code": "E-API-400",
+            "http_status": 400,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_SUPPORT",
+            "code": "E-IAU-503-UNAVAILABLE",
+            "http_status": 503,
+            "retryable": false
+          }
+        ]
+      }
+    },
+    "/v1/insole-authority/credential": {
+      "post": {
+        "operationId": "insole_authority_credential_v1_insole_authority_credential_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InsoleCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsoleCredentialResponseEnvelope"
+                }
+              }
+            },
+            "description": "Success (200 may be an idempotent replay)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          }
+        },
+        "summary": "Insole Authority Credential",
+        "x-ffp-error-codes": [
+          {
+            "action": "REFRESH_CREDENTIAL",
+            "code": "E-AUT-401",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_ADMINISTRATOR",
+            "code": "E-TRM-401-REVOKED",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "REGENERATE_KEY",
+            "code": "E-IAU-422-PUBLIC-KEY",
+            "http_status": 422,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_SUPPORT",
+            "code": "E-IAU-503-UNAVAILABLE",
+            "http_status": 503,
+            "retryable": false
+          }
+        ]
+      }
+    },
+    "/v1/insole-authority/directory": {
+      "get": {
+        "operationId": "insole_authority_directory_v1_insole_authority_directory_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsoleDirectoryResponseEnvelope"
+                }
+              }
+            },
+            "description": "Success (200 may be an idempotent replay)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          }
+        },
+        "summary": "Insole Authority Directory",
+        "x-ffp-error-codes": [
+          {
+            "action": "REFRESH_CREDENTIAL",
+            "code": "E-AUT-401",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_ADMINISTRATOR",
+            "code": "E-TRM-401-REVOKED",
+            "http_status": 401,
+            "retryable": false
+          }
+        ]
+      }
+    },
+    "/v1/insole-authority/insoles/{device}/identity": {
+      "put": {
+        "operationId": "insole_authority_identity_v1_insole_authority_insoles__device__identity_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{16}$",
+              "title": "Device",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsoleIdentityResponseEnvelope"
+                }
+              }
+            },
+            "description": "Success (200 may be an idempotent replay)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          }
+        },
+        "summary": "Insole Authority Identity",
+        "x-ffp-error-codes": [
+          {
+            "action": "REFRESH_CREDENTIAL",
+            "code": "E-AUT-401",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_ADMINISTRATOR",
+            "code": "E-TRM-401-REVOKED",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "REGENERATE_KEY",
+            "code": "E-IAU-422-PUBLIC-KEY",
+            "http_status": 422,
+            "retryable": false
+          },
+          {
+            "action": "REQUEST_BIND_LICENCE",
+            "code": "E-IAU-409-NOT-OWNED",
+            "http_status": 409,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_SUPPORT",
+            "code": "E-IAU-409-IDENTITY-CHANGED",
+            "http_status": 409,
+            "retryable": false
+          }
+        ],
+        "x-ffp-segment-metadata": {
+          "by_payload_schema": {
+            "gait-session-archive/1": {
+              "$ref": "#/components/schemas/RegisteredSegmentMetadata"
+            },
+            "insole-session-archive/1": {
+              "$ref": "#/components/schemas/ArchiveSegmentMetadata"
+            },
+            "raw-segment/1": {
+              "$ref": "#/components/schemas/SegmentMetadata"
+            }
+          },
+          "encoding": "unpadded base64url of canonical JSON",
+          "header": "X-Segment-Metadata"
+        }
+      }
+    },
+    "/v1/insole-authority/supervisor-credential": {
+      "post": {
+        "operationId": "insole_authority_supervisor_credential_v1_insole_authority_supervisor_credential_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupervisorCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsoleCredentialResponseEnvelope"
+                }
+              }
+            },
+            "description": "Success (200 may be an idempotent replay)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          }
+        },
+        "summary": "Insole Authority Supervisor Credential",
+        "x-ffp-error-codes": [
+          {
+            "action": "REFRESH_CREDENTIAL",
+            "code": "E-AUT-401",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_ADMINISTRATOR",
+            "code": "E-TRM-401-REVOKED",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "REGENERATE_KEY",
+            "code": "E-IAU-422-PUBLIC-KEY",
+            "http_status": 422,
+            "retryable": false
+          },
+          {
+            "action": "SET_SUPERVISOR_PASSWORD",
+            "code": "E-IAU-409-SUPERVISOR-NOT-SET",
+            "http_status": 409,
+            "retryable": false
+          },
+          {
+            "action": "VERIFY_CREDENTIALS",
+            "code": "E-IAU-403-SUPERVISOR-PASSWORD",
+            "http_status": 403,
+            "retryable": false
+          },
+          {
+            "action": "RETRY_LATER",
+            "code": "E-IAU-429-LOCKED",
+            "http_status": 429,
+            "retryable": true
+          },
+          {
+            "action": "CONTACT_SUPPORT",
+            "code": "E-IAU-503-UNAVAILABLE",
+            "http_status": 503,
+            "retryable": false
+          }
+        ]
+      }
+    },
+    "/v1/insole-authority/supervisor-password": {
+      "put": {
+        "operationId": "insole_authority_supervisor_password_v1_insole_authority_supervisor_password_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupervisorPasswordResponseEnvelope"
+                }
+              }
+            },
+            "description": "Success (200 may be an idempotent replay)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          }
+        },
+        "summary": "Insole Authority Supervisor Password",
+        "x-ffp-error-codes": [
+          {
+            "action": "REFRESH_CREDENTIAL",
+            "code": "E-AUT-401",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_ADMINISTRATOR",
+            "code": "E-TRM-401-REVOKED",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "VERIFY_CREDENTIALS",
+            "code": "E-IAU-403-ACCOUNT-PASSWORD",
+            "http_status": 403,
+            "retryable": false
+          },
+          {
+            "action": "RETRY_LATER",
+            "code": "E-IAU-429-LOCKED",
+            "http_status": 429,
+            "retryable": true
+          },
+          {
+            "action": "FIX_REQUEST",
+            "code": "E-API-400",
+            "http_status": 400,
+            "retryable": false
+          }
+        ],
+        "x-ffp-segment-metadata": {
+          "by_payload_schema": {
+            "gait-session-archive/1": {
+              "$ref": "#/components/schemas/RegisteredSegmentMetadata"
+            },
+            "insole-session-archive/1": {
+              "$ref": "#/components/schemas/ArchiveSegmentMetadata"
+            },
+            "raw-segment/1": {
+              "$ref": "#/components/schemas/SegmentMetadata"
+            }
+          },
+          "encoding": "unpadded base64url of canonical JSON",
+          "header": "X-Segment-Metadata"
+        }
+      }
+    },
+    "/v1/insole-authority/takeovers": {
+      "post": {
+        "operationId": "insole_authority_takeover_v1_insole_authority_takeovers_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "schema": {
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeoverRecordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TakeoverRecordResponseEnvelope"
+                }
+              }
+            },
+            "description": "Success (200 may be an idempotent replay)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessErrorEnvelope"
+                }
+              }
+            },
+            "description": "Business error; use retryable and action together"
+          }
+        },
+        "summary": "Insole Authority Takeover",
+        "x-ffp-error-codes": [
+          {
+            "action": "REFRESH_CREDENTIAL",
+            "code": "E-AUT-401",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "CONTACT_ADMINISTRATOR",
+            "code": "E-TRM-401-REVOKED",
+            "http_status": 401,
+            "retryable": false
+          },
+          {
+            "action": "REQUEST_BIND_LICENCE",
+            "code": "E-IAU-409-NOT-OWNED",
             "http_status": 409,
             "retryable": false
           }

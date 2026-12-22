@@ -37,6 +37,7 @@ FOUNDATION_STEPS = (
     "0021_registry_ingestion",
     "0022_tenant_status_gate",
     "0023_object_store_failure_problems",
+    "0024_insole_authority",
 )
 
 
@@ -66,6 +67,8 @@ def test_plan_follows_the_installer_order_and_the_ledger_precedes_later_migratio
         "0021_registry_ingestion",
         "0022_tenant_status_gate",
         "0023_object_store_failure_problems",
+        "0024_insole_authority",
+        "grants_0024_insole_authority_to_backup",
     ]
     # 0008 follows 0010_session_expected_manifest: it ran after the role step,
     # so the plan pauses there until the backup role exists.
@@ -301,9 +304,11 @@ def test_a_database_installed_the_old_way_is_adopted_and_matches_a_fresh_one(
         if s.probe is not None
         and s.step_id != "0017_schema_migrations"
         and s.step_id not in DRIFT_STEPS
+        and s.step_id not in FOUNDATION_STEPS  # RAY-1171: 0024 is probed but never installed
     }
     assert set(report.baseline) == probed
     assert set(DRIFT_STEPS) <= set(report.applied)  # the 0016-state installer never had them
+    assert "0024_insole_authority" in report.applied
     assert set(report.applied) == {s.step_id for s in DEFAULT_PLAN} - probed
     assert set(methods) == {s.step_id for s in DEFAULT_PLAN}
     # The installer's own sequence is the plan's: the same steps in the same order.

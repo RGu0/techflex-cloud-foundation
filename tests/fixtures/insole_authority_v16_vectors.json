@@ -1,0 +1,78 @@
+{
+  "source": "smart-insole protocol/vectors/auth.json, protocol-v1.6.0-rc3 (main 6b238a8)",
+  "note": "Public protocol test material (authority keyId 0). Never usable in production.",
+  "authorityTestKey": {
+    "seed": "9982248985aecd9c60d6079ff5dff90b10fff88f40624d54b3b2736caecca502",
+    "publicKey": "e379872da5fa898998b0194bcb67a729fcb152afe2418b33809038d76fa802dc"
+  },
+  "certificates": [
+    {
+      "id": "auth-a",
+      "keyId": 0,
+      "role": 0,
+      "org": "4097",
+      "tablet": "161",
+      "epoch": 3,
+      "minEpoch": 2,
+      "tStat": "38849a72366f606063b556cc3e82ad601af3a74b4fb2b9a576093206f5a5f821b7afe9e5acb463f204f7ecf3401fdaa1c186939fa6487f2de4ca5c766d85a641",
+      "sig": "e36611f7013081ec77e9268de691f779e14cec71d69f23c63e7667453dc533e673561668a2d512fd67c2418a33f622e3370d79d02e92c0bb907a793cc989fd03"
+    },
+    {
+      "id": "auth-b",
+      "keyId": 0,
+      "role": 0,
+      "org": "4097",
+      "tablet": "178",
+      "epoch": 3,
+      "minEpoch": 2,
+      "tStat": "86ee7344e17335e85dcced85aa5901e3d53f5b335c75e445e68c2aa46e003da28a98028e88dbb8e6a3bedb774d120e4b90be79315c5b977d4321e66d553fc927",
+      "sig": "55ddb4ee5a66fa8b373f21ad24a8f4c3291c4f01c30a5275730b092fa05a16aa98e2d1820ca8083cce2464057ed461fba3fddac746205e475b050df0711d1200"
+    },
+    {
+      "id": "auth-s",
+      "keyId": 0,
+      "role": 1,
+      "org": "4097",
+      "tablet": "195",
+      "epoch": 3,
+      "minEpoch": 2,
+      "tStat": "d1ca4738ec43a68f1139694b753ca827ed2d226869cac014885eb5edc757a1f0ca82718e8f61f6f0feae0c5d85308548dafed80c1331dc19b0c341a1d73dac48",
+      "sig": "0644f264ffc83c8b1ab56100a86e1ca7394fc05296a1218a38ab13d46db61d83e171ecca6d295c346a8cff6c32f1cebd1b4815e989289a391adb1db4c82a7b0e"
+    },
+    {
+      "id": "auth-foreign",
+      "keyId": 0,
+      "role": 0,
+      "org": "4098",
+      "tablet": "178",
+      "epoch": 3,
+      "minEpoch": 2,
+      "tStat": "86ee7344e17335e85dcced85aa5901e3d53f5b335c75e445e68c2aa46e003da28a98028e88dbb8e6a3bedb774d120e4b90be79315c5b977d4321e66d553fc927",
+      "sig": "d9147eae735b452bdae7b3728721bbbe5996b0ff73ca942e339cd48195dc3258b7bb48756ab0e792f8432e70e2533c9388ee87494fa6ef175f7c3cb4c157b801"
+    }
+  ],
+  "licences": [
+    {
+      "id": "license-takeover-b",
+      "keyId": 0,
+      "type": 2,
+      "device": "145972583924535",
+      "org": "4097",
+      "tablet": "178",
+      "seq": 41,
+      "message": "534931362d4c49430002370303e4c28400000110000000000000b20000000000000029000000",
+      "signature": "c1cff42abf7c45fd7563cdfa6471b294499c7d765ad7945e93cc8b8c4d7c2c162bb4f13a8970ec55888ecbdbfa266d4af28191ef3c295734676e9bc4fae3e806"
+    },
+    {
+      "id": "license-bind-org2",
+      "keyId": 0,
+      "type": 1,
+      "device": "145972583924535",
+      "org": "4098",
+      "tablet": "0",
+      "seq": 7,
+      "message": "534931362d4c49430001370303e4c28400000210000000000000000000000000000007000000",
+      "signature": "3433efc40ab76b476c3fa55ca44c2d657fb2b7c971932f5bed38c3d65edcfa3eaba77dea2df17558b11f5d7642219c72c414bc9330882b257292ca2b0fe7050f"
+    }
+  ]
+}

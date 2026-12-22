@@ -10,7 +10,7 @@ from typing import Annotated, Any, cast
 from uuid import UUID, uuid4
 
 import asyncpg  # type: ignore[import-untyped]
-from fastapi import Body, Depends, FastAPI, Header, Query, Request
+from fastapi import Body, Depends, FastAPI, Header, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -52,6 +52,15 @@ from techflex_cloud_foundation.contracts.identity_recovery import (
     RecoveryCaseCreateRequest,
     RecoveryComparisonRequest,
     RecoveryRegistrationRequest,
+)
+from techflex_cloud_foundation.contracts.insole_authority import (
+    BindLicenceRequest,
+    InsoleCredentialRequest,
+    InsoleIdentityRequest,
+    PlatformInsoleActionRequest,
+    SupervisorCredentialRequest,
+    SupervisorPasswordRequest,
+    TakeoverRecordRequest,
 )
 from techflex_cloud_foundation.contracts.insole_inventory import (
     INSOLE_PAGE_MAX_LIMIT,
@@ -166,6 +175,8 @@ class ServiceContainer:
     terminal_access: Any = None
     terminal_tokens: TerminalAccessTokenIssuer | None = None
     insole_inventory: Any = None
+    # RAY-1171: insole-use certificates and bind licences (protocol V1.6).
+    insole_authority: Any = None
     subject_sync: Any = None
     terminal_diagnostics: Any = None
     rollback_evidence: RollbackEvidence | None = None
@@ -712,6 +723,84 @@ def create_app(container: ServiceContainer) -> FastAPI:
             context: TerminalAccessDependency,
         ) -> Any:
             result = await container.insole_inventory.retire(context, insole_id)
+            return _data_response(request, result)
+
+    if container.insole_authority is not None and container.terminal_tokens is not None:
+
+        # RAY-1171: certificates and bind licences of protocol V1.6, terminal credentials only.
+        @app.post("/v1/insole-authority/credential")
+        async def insole_authority_credential(
+            request: Request, body: InsoleCredentialRequest, context: TerminalAccessDependency
+        ) -> Any:
+            result = await container.insole_authority.credential(context, body)
+            return _data_response(request, result)
+
+        @app.post("/v1/insole-authority/supervisor-credential")
+        async def insole_authority_supervisor_credential(
+            request: Request, body: SupervisorCredentialRequest, context: TerminalAccessDependency
+        ) -> Any:
+            result = await container.insole_authority.supervisor_credential(context, body)
+            return _data_response(request, result)
+
+        @app.put("/v1/insole-authority/supervisor-password")
+        async def insole_authority_supervisor_password(
+            request: Request, body: SupervisorPasswordRequest, context: TerminalAccessDependency
+        ) -> Any:
+            result = await container.insole_authority.set_supervisor_password(context, body)
+            return _data_response(request, result)
+
+        @app.post("/v1/insole-authority/bind-licences")
+        async def insole_authority_bind_licence(
+            request: Request, body: BindLicenceRequest, context: TerminalAccessDependency
+        ) -> Any:
+            result = await container.insole_authority.bind_licence(context, body)
+            return _data_response(request, result)
+
+        @app.put("/v1/insole-authority/insoles/{device}/identity")
+        async def insole_authority_identity(
+            request: Request,
+            device: Annotated[str, Path(pattern=r"^[0-9a-f]{16}$")],
+            body: InsoleIdentityRequest,
+            context: TerminalAccessDependency,
+        ) -> Any:
+            result = await container.insole_authority.report_identity(context, device, body)
+            return _data_response(request, result)
+
+        @app.get("/v1/insole-authority/directory")
+        async def insole_authority_directory(
+            request: Request, context: TerminalAccessDependency
+        ) -> Any:
+            result = await container.insole_authority.directory(context)
+            return _data_response(request, result)
+
+        @app.post("/v1/insole-authority/takeovers")
+        async def insole_authority_takeover(
+            request: Request, body: TakeoverRecordRequest, context: TerminalAccessDependency
+        ) -> Any:
+            result = await container.insole_authority.record_takeover(context, body)
+            return _data_response(request, result, 201)
+
+    if container.insole_authority is not None and container.platform_tokens is not None:
+
+        # RAY-1171: Platform operations release an insole or accept a repaired one.
+        @app.post("/v1/platform/insole-authority/insoles/{device}/release")
+        async def platform_insole_release(
+            request: Request,
+            device: Annotated[str, Path(pattern=r"^[0-9a-f]{16}$")],
+            body: PlatformInsoleActionRequest,
+            context: PlatformAccessDependency,
+        ) -> Any:
+            result = await container.insole_authority.platform_release(context, device, body)
+            return _data_response(request, result)
+
+        @app.post("/v1/platform/insole-authority/insoles/{device}/identity-reset")
+        async def platform_insole_identity_reset(
+            request: Request,
+            device: Annotated[str, Path(pattern=r"^[0-9a-f]{16}$")],
+            body: PlatformInsoleActionRequest,
+            context: PlatformAccessDependency,
+        ) -> Any:
+            result = await container.insole_authority.platform_reset_identity(context, device, body)
             return _data_response(request, result)
 
     if container.subject_sync is not None and container.terminal_tokens is not None:

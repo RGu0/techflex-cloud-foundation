@@ -20,6 +20,7 @@ from pydantic import BaseModel, create_model
 from techflex_cloud_foundation import platform_errors as errors
 from techflex_cloud_foundation.contracts import access_control as access
 from techflex_cloud_foundation.contracts import cloud
+from techflex_cloud_foundation.contracts import insole_authority as authority
 from techflex_cloud_foundation.contracts import insole_inventory as insole
 from techflex_cloud_foundation.contracts import subject_sync as subjects
 from techflex_cloud_foundation.contracts import terminal_access as terminal
@@ -66,6 +67,13 @@ _RESPONSE_TYPES = {
     ('/v1/inventory/insoles', 'get'): (insole.InsoleChangesResponse, (200,)),
     ('/v1/inventory/insoles/{insole_id}/reports', 'post'): (insole.InsoleReportResponse, (200,)),
     ('/v1/inventory/insoles/{insole_id}/retire', 'post'): (insole.InsoleRetireResponse, (200,)),
+    ('/v1/insole-authority/credential', 'post'): (authority.InsoleCredentialResponse, (200,)),
+    ('/v1/insole-authority/supervisor-credential', 'post'): (authority.InsoleCredentialResponse, (200,)),
+    ('/v1/insole-authority/supervisor-password', 'put'): (authority.SupervisorPasswordResponse, (200,)),
+    ('/v1/insole-authority/bind-licences', 'post'): (authority.BindLicenceResponse, (200,)),
+    ('/v1/insole-authority/insoles/{device}/identity', 'put'): (authority.InsoleIdentityResponse, (200,)),
+    ('/v1/insole-authority/directory', 'get'): (authority.InsoleDirectoryResponse, (200,)),
+    ('/v1/insole-authority/takeovers', 'post'): (authority.TakeoverRecordResponse, (201,)),
     ('/v1/subjects', 'get'): (subjects.SubjectChangesResponse, (200,)),
     ('/v1/subjects/{subject_uuid}', 'patch'): (subjects.SubjectRecord, (200,)),
     ('/v1/subjects/search-by-name', 'post'): (subjects.SubjectNameSearchResponse, (200,)),
@@ -130,6 +138,29 @@ _TERMINAL_OPERATION_ERRORS.update({
         errors.InsoleRetired, errors.InsoleReadingInFuture),
     ('/v1/inventory/insoles/{insole_id}/retire', 'post'): (
         errors.AuthenticationError, errors.TerminalRevoked, errors.ResourceNotFound),
+})
+
+# RAY-1171: insole-use certificates and bind licences (protocol V1.6). Every
+# operation authenticates with a terminal bearer token. Without a configured
+# authorization key the signing operations answer E-IAU-503-UNAVAILABLE.
+_AUTHORITY_COMMON = (errors.AuthenticationError, errors.TerminalRevoked)
+_TERMINAL_OPERATION_ERRORS.update({
+    ('/v1/insole-authority/credential', 'post'): _AUTHORITY_COMMON + (
+        errors.InsoleAuthorityKeyInvalid, errors.InsoleAuthorityUnavailable),
+    ('/v1/insole-authority/supervisor-credential', 'post'): _AUTHORITY_COMMON + (
+        errors.InsoleAuthorityKeyInvalid, errors.SupervisorPasswordNotSet,
+        errors.SupervisorPasswordRejected, errors.SupervisorPasswordLocked,
+        errors.InsoleAuthorityUnavailable),
+    ('/v1/insole-authority/supervisor-password', 'put'): _AUTHORITY_COMMON + (
+        errors.AccountPasswordRejected, errors.SupervisorPasswordLocked,
+        errors.RequestContractError),
+    ('/v1/insole-authority/bind-licences', 'post'): _AUTHORITY_COMMON + (
+        errors.TerminalLicenseInactive, errors.InsoleOwnedElsewhere,
+        errors.RequestContractError, errors.InsoleAuthorityUnavailable),
+    ('/v1/insole-authority/insoles/{device}/identity', 'put'): _AUTHORITY_COMMON + (
+        errors.InsoleAuthorityKeyInvalid, errors.InsoleNotOwned, errors.InsoleIdentityChanged),
+    ('/v1/insole-authority/directory', 'get'): _AUTHORITY_COMMON,
+    ('/v1/insole-authority/takeovers', 'post'): _AUTHORITY_COMMON + (errors.InsoleNotOwned,),
 })
 
 # RAY-907: subject sync. Terminal credentials only; reads ignore the License,
@@ -214,6 +245,9 @@ def build_openapi() -> dict[str, Any]:
         error_statuses = [400, 401, 403, 404, 409, 422, 500, 503]
         if errors.DiagnosticTooLarge in _TERMINAL_OPERATION_ERRORS.get((path, method), ()):
             error_statuses.append(errors.DiagnosticTooLarge.http_status)
+        for listed in _TERMINAL_OPERATION_ERRORS.get((path, method), ()):
+            if listed.http_status not in error_statuses:
+                error_statuses.append(listed.http_status)
         for status in sorted(error_statuses):
             operation['responses'][str(status)] = {
                 'description': 'Business error; use retryable and action together',
