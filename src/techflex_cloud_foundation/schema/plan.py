@@ -97,6 +97,11 @@ TO ffp_seed_backup;"""
 
 _DIAGNOSTICS_GRANTS = """GRANT SELECT ON ops.terminal_diagnostics TO ffp_seed_backup;"""
 
+_INSOLE_AUTHORITY_GRANTS = """GRANT SELECT ON iam.insole_authority_orgs,
+iam.insole_authority_terminals, device.insole_owner_directory,
+device.insole_authority_insoles, device.insole_takeover_records
+TO ffp_seed_backup;"""
+
 
 def _file(
     stem: str,
@@ -272,4 +277,11 @@ DEFAULT_PLAN: tuple[MigrationStep, ...] = (
         "badbefacce6aebc9ae9f31d472ac00fb20fc4bf626a5cd8f1bcc0dfd34bce5d0",
         converges=True,
     ),
+    # RAY-1171: insole-use certificates, supervisor password and insole ownership.
+    _file(
+        "0024_insole_authority",
+        "1ed32cba5851aab337bbddbef467b5f730e1242a79b667b7dc4ab4df863c65cf",
+        probe=Probe(relation="iam.insole_authority_orgs"),
+    ),
+    _grant("grants_0024_insole_authority_to_backup", _INSOLE_AUTHORITY_GRANTS),
 )

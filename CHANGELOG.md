@@ -11,6 +11,15 @@ at least one minor release before a later major removal.
 
 ## Unreleased
 
+### Added
+
+- Insole-use certificates for smart-insole protocol V1.6 (RAY-1171): terminal
+  and supervisor certificates, an institution supervisor password, insole
+  ownership with bind licences, iStat records and takeover records, under
+  `/v1/insole-authority/`. Schema migration `0024_insole_authority` adds
+  RLS-scoped tables. The routes answer `E-IAU-503-UNAVAILABLE` until
+  `FEETFORCEPLATE_INSOLE_AUTHORITY_KEY_FILE` is configured.
+
 ## 0.9.8 - pending release (2026-12-17)
 
 ### Added

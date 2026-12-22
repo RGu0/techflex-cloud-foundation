@@ -23,6 +23,7 @@ integrating the library.
   - [Diagnostic Upload & Support-Access Boundaries](guides/diagnostics-adapter-boundary.md)
   - [智能鞋垫产品接入契约](guides/insole-product-contract.md)
   - [设备身份、证明与机构库存边界](guides/device-inventory-boundary.md)
+  - [鞋垫使用证书、主管密码与鞋垫归属](guides/insole-authority.md)
   - [Replay Authentication & New-Effect Admission](guides/replay-admission-contract.md)
   - [Tenant Data & Application Subject Records](guides/tenant-data-contract.md)
   - [Database Schema & Migrations](guides/schema-migrations.md)

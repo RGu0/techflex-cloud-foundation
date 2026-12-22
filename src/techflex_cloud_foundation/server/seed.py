@@ -52,6 +52,14 @@ from techflex_cloud_foundation.server.identity_recovery.postgres import (
 )
 from techflex_cloud_foundation.server.identity_recovery.service import IdentityRecoveryService
 from techflex_cloud_foundation.server.ingestion_service import IngestionService
+from techflex_cloud_foundation.server.insole_authority.codec import (
+    InsoleAuthoritySigner,
+    load_signer_file,
+)
+from techflex_cloud_foundation.server.insole_authority.postgres import (
+    PostgresInsoleAuthorityRepository,
+)
+from techflex_cloud_foundation.server.insole_authority.service import InsoleAuthorityService
 from techflex_cloud_foundation.server.insole_inventory.postgres import (
     PostgresInsoleInventoryRepository,
 )
@@ -138,6 +146,10 @@ class SeedSettings:
     identity_key_version: str = "identity/1"
     allow_nonvalid_force_plate_archive: bool = False
     rollback_evidence: RollbackEvidence | None = None
+    # RAY-1171: Ed25519 seed signing insole-use certificates (protocol V1.6).
+    # Unset leaves those routes answering E-IAU-503-UNAVAILABLE.
+    insole_authority_key_file: Path | str | None = None
+    insole_authority_key_id: int = 1
 
     def __post_init__(self) -> None:
         if self.object_backend not in {"filesystem", "aliyun-oss"}:
@@ -279,7 +291,27 @@ class SeedSettings:
             allow_nonvalid_force_plate_archive=(
                 values.get("FEETFORCEPLATE_ARCHIVE_NONVALID_FORCE_PLATE") == "1"
             ),
+            insole_authority_key_file=(
+                values.get("FEETFORCEPLATE_INSOLE_AUTHORITY_KEY_FILE") or None
+            ),
+            insole_authority_key_id=int(
+                values.get("FEETFORCEPLATE_INSOLE_AUTHORITY_KEY_ID", "1")
+            ),
         )
+
+    def insole_authority_signer(self) -> InsoleAuthoritySigner | None:
+        """The certificate signer, refusing the License key and the public test key."""
+        if self.insole_authority_key_file is None:
+            return None
+        signer = load_signer_file(
+            self.insole_authority_key_file, key_id=self.insole_authority_key_id
+        )
+        license_public = self.license_private_key().public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        if signer.public_key == license_public:
+            raise ValueError("the insole authority key must differ from the License key")
+        return signer
 
     def license_private_key(self) -> Ed25519PrivateKey:
         return Ed25519PrivateKey.from_private_bytes(
@@ -359,6 +391,7 @@ async def build_seed_app(
         secret=_secret(settings.tenant_token_secret, "tenant token secret"),
         key_id=settings.tenant_token_key_id,
     )
+    insole_authority_signer = settings.insole_authority_signer()
     terminal_access = TerminalAccessService(
         access_repository,
         login_lookup_hmac_key=_secret(settings.tenant_login_hmac_key, "tenant login key"),
@@ -410,6 +443,12 @@ async def build_seed_app(
             terminal_tokens=terminal_tokens,
             insole_inventory=InsoleInventoryService(
                 PostgresInsoleInventoryRepository(activation_pool), access_repository
+            ),
+            insole_authority=InsoleAuthorityService(
+                PostgresInsoleAuthorityRepository(activation_pool),
+                terminal_access,
+                access_repository,
+                signer=insole_authority_signer,
             ),
             subject_sync=SubjectSyncService(
                 PostgresSubjectSyncRepository(tenant_pool), terminal_access, identity
