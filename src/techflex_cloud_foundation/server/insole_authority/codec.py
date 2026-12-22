@@ -165,10 +165,13 @@ def verify_certificate(certificate: bytes, public_key: bytes) -> bool:
 
 
 def load_signer_file(path: Path | str, *, key_id: int) -> InsoleAuthoritySigner:
-    """Load a base64 Ed25519 seed from a 0600 file owned by the service user."""
+    """Load a base64 Ed25519 seed from a 0600 file owned by the service user.
+
+    The mode and owner are POSIX checks; Windows has no such mode bits.
+    """
     resolved = Path(path).expanduser().resolve()
     status = resolved.stat()
-    if status.st_mode & 0o777 != 0o600:
+    if os.name != "nt" and status.st_mode & 0o777 != 0o600:
         raise ValueError("insole authority key file permissions must be exactly 0600")
     if hasattr(os, "getuid") and status.st_uid != os.getuid():
         raise ValueError("insole authority key file must be owned by the service user")

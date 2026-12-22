@@ -150,6 +150,7 @@ def test_p256_keys_off_the_curve_are_refused() -> None:
             p256_public_key(bad)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owner-only mode")
 def test_signer_file_must_be_private(tmp_path: Path) -> None:
     key = Ed25519PrivateKey.generate()
     seed = key.private_bytes_raw()
